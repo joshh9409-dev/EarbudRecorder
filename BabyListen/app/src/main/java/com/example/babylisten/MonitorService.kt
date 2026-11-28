@@ -439,10 +439,13 @@ class MonitorService : Service() {
         finalPath = null
         pendingStopReason = null
         restoreRouting()
-        reportStatus(
-            finalReason ?: if (saved != null) "Recording saved: ${saved.name}" else "Recording could not be saved.",
-            false
-        )
+        val completionMessage = when {
+            saved != null && finalReason != null -> "$finalReason Recording saved: ${saved.name}"
+            saved != null -> "Recording saved: ${saved.name}"
+            finalReason != null -> "$finalReason Recording could not be saved."
+            else -> "Recording could not be saved."
+        }
+        reportStatus(completionMessage, false)
         stopForegroundIfNeeded()
         stopSelf()
     }
@@ -481,7 +484,7 @@ class MonitorService : Service() {
         return Notification.Builder(this,CHANNEL_ID).setContentTitle("BudListen").setContentText(message).setSmallIcon(android.R.drawable.ic_btn_speak_now).setOngoing(true).addAction(android.R.drawable.ic_media_pause,"Stop",stop).build()
     }
     override fun onDestroy() {
-        if(capture!=null) stopAndSave("Recording saved when the service closed.")
+        if(capture!=null) stopAndSave("Recording ended because the service closed.")
         else { releaseAudio(); restoreRouting() }
         super.onDestroy()
     }
