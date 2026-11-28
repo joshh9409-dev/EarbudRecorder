@@ -38,6 +38,7 @@ class MonitorService : Service() {
     private var audioManager: AudioManager? = null
     private var previousMode = AudioManager.MODE_NORMAL
     private var previousCommunicationDevice: AudioDeviceInfo? = null
+    private var communicationDeviceChanged = false
     private var foregroundStarted = false
     private var finalizationRetryPosted = false
     private var pendingStopReason: String? = null
@@ -138,8 +139,11 @@ class MonitorService : Service() {
                     it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
                         (Build.VERSION.SDK_INT >= 33 && it.type == AudioDeviceInfo.TYPE_BLE_HEADSET)
                 }
-                if (device != null && !manager.setCommunicationDevice(device)) {
-                    Log.w(TAG, "Android rejected the Bluetooth communication output route")
+                if (device != null) {
+                    communicationDeviceChanged = manager.setCommunicationDevice(device)
+                    if (!communicationDeviceChanged) {
+                        Log.w(TAG, "Android rejected the Bluetooth communication output route")
+                    }
                 }
             }
             val min = AudioRecord.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
@@ -233,47 +237,51 @@ class MonitorService : Service() {
                 try {
                     RandomAccessFile(pending, "rw").use { file ->
                         file.seek(44)
-                        while (!stopping.get()) {
-                            val count = recorder.read(buffer, 0, buffer.size, AudioRecord.READ_BLOCKING)
-                            if (count > 0) {
-                                val bytes = ByteArray(count * 2)
-                                var sum = 0.0
-                                for (i in 0 until count) {
-                                    val v = buffer[i].toInt()
-                                    sum += v.toDouble() * v
-                                    bytes[i*2] = (v and 0xff).toByte()
-                                    bytes[i*2+1] = ((v shr 8) and 0xff).toByte()
-                                }
-                                file.write(bytes)
-                                dataBytes += bytes.size
-                                if (monitoring) {
-                                    val activeTrack = track
-                                    if (activeTrack != null) {
-                                        try {
-                                            if (activeTrack.playState != AudioTrack.PLAYSTATE_PLAYING) activeTrack.play()
-                                            val written = activeTrack.write(buffer, 0, count, AudioTrack.WRITE_BLOCKING)
-                                            if (written < 0) throw IllegalStateException("Audio output failed ($written).")
-                                        } catch (monitorError: Exception) {
-                                            Log.w(TAG, "Live monitoring stopped after an audio output error; recording continues", monitorError)
-                                            monitoring = false
-                                            if (playback === activeTrack) playback = null
-                                            try { activeTrack.release() } catch (_: Exception) {}
-                                            if (!stopping.get()) {
-                                                handler.post {
-                                                    if (!stopping.get() && capture === recorder) {
-                                                        reportStatus("Live monitoring stopped because audio output failed. Recording continues.", true)
+                        try {
+                            while (!stopping.get()) {
+                                val count = recorder.read(buffer, 0, buffer.size, AudioRecord.READ_BLOCKING)
+                                if (count > 0) {
+                                    val bytes = ByteArray(count * 2)
+                                    var sum = 0.0
+                                    for (i in 0 until count) {
+                                        val v = buffer[i].toInt()
+                                        sum += v.toDouble() * v
+                                        bytes[i*2] = (v and 0xff).toByte()
+                                        bytes[i*2+1] = ((v shr 8) and 0xff).toByte()
+                                    }
+                                    file.write(bytes)
+                                    dataBytes += bytes.size
+                                    if (monitoring) {
+                                        val activeTrack = track
+                                        if (activeTrack != null) {
+                                            try {
+                                                if (activeTrack.playState != AudioTrack.PLAYSTATE_PLAYING) activeTrack.play()
+                                                val written = activeTrack.write(buffer, 0, count, AudioTrack.WRITE_BLOCKING)
+                                                if (written < 0) throw IllegalStateException("Audio output failed ($written).")
+                                            } catch (monitorError: Exception) {
+                                                Log.w(TAG, "Live monitoring stopped after an audio output error; recording continues", monitorError)
+                                                monitoring = false
+                                                if (playback === activeTrack) playback = null
+                                                try { activeTrack.release() } catch (_: Exception) {}
+                                                if (!stopping.get()) {
+                                                    handler.post {
+                                                        if (!stopping.get() && capture === recorder) {
+                                                            reportStatus("Live monitoring stopped because audio output failed. Recording continues.", true)
+                                                        }
                                                     }
                                                 }
                                             }
                                         }
                                     }
-                                }
-                                val rms = sqrt(sum / count).coerceAtLeast(1.0)
-                                val db = (20 * log10(rms / 32768.0)).toInt().coerceIn(-90, 0)
-                                sendBroadcast(Intent(ACTION_LEVEL).setPackage(packageName).putExtra(EXTRA_DB, db))
-                            } else if (count < 0) throw IllegalStateException("Microphone read failed ($count).")
+                                    val rms = sqrt(sum / count).coerceAtLeast(1.0)
+                                    val db = (20 * log10(rms / 32768.0)).toInt().coerceIn(-90, 0)
+                                    sendBroadcast(Intent(ACTION_LEVEL).setPackage(packageName).putExtra(EXTRA_DB, db))
+                                } else if (count < 0) throw IllegalStateException("Microphone read failed ($count).")
+                            }
+                        } finally {
+                            // Finalise the WAV header even when AudioRecord.read exits with an error.
+                            writeWavHeader(file, sampleRate, dataBytes)
                         }
-                        writeWavHeader(file, sampleRate, dataBytes)
                     }
                 } catch (e: Exception) {
                     Log.e(TAG, "Audio capture loop failed", e)
@@ -402,7 +410,7 @@ class MonitorService : Service() {
     private fun restoreRouting() {
         val manager = audioManager
         try {
-            if (Build.VERSION.SDK_INT >= 31) {
+            if (Build.VERSION.SDK_INT >= 31 && communicationDeviceChanged) {
                 val previous = previousCommunicationDevice
                 if (previous != null) manager?.setCommunicationDevice(previous)
                 else manager?.clearCommunicationDevice()
@@ -412,6 +420,7 @@ class MonitorService : Service() {
             Log.w(TAG, "Could not fully restore the previous audio route", error)
         }
         previousCommunicationDevice = null
+        communicationDeviceChanged = false
         audioManager = null
     }
     private fun reportStatus(message:String, recording:Boolean) {
