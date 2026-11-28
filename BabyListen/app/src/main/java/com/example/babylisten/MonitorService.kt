@@ -79,6 +79,7 @@ class MonitorService : Service() {
                     stopSelf(startId)
                     return START_NOT_STICKY
                 }
+                reportStatus("Preparing recording…", true)
                 monitoring = intent.getBooleanExtra(EXTRA_LIVE_MONITOR, false)
                 monitorVolume = intent.getIntExtra(EXTRA_MONITOR_VOLUME, 65).coerceIn(0,100) / 100f
                 sampleRate = when(intent.getIntExtra(EXTRA_QUALITY,1).coerceIn(0,2)) { 0 -> 16000; 1 -> 24000; else -> 44100 }
