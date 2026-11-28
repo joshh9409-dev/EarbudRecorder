@@ -43,6 +43,9 @@ class MainActivity : ComponentActivity() {
     ) { result ->
         if (result[Manifest.permission.RECORD_AUDIO] == true) {
             startRecording()
+            if (Build.VERSION.SDK_INT >= 31 && result[Manifest.permission.BLUETOOTH_CONNECT] == false) {
+                status.text = "Recording started without Bluetooth access. Android may use the phone microphone."
+            }
             if (Build.VERSION.SDK_INT >= 33 && result[Manifest.permission.POST_NOTIFICATIONS] == false) {
                 status.text = "Starting recording. Notifications are disabled, so the recording notification may be hidden."
             }
@@ -129,6 +132,7 @@ class MainActivity : ComponentActivity() {
 
     private fun requestAndStart() {
         val permissions = mutableListOf(Manifest.permission.RECORD_AUDIO)
+        if (Build.VERSION.SDK_INT >= 31) permissions.add(Manifest.permission.BLUETOOTH_CONNECT)
         if (Build.VERSION.SDK_INT >= 33) permissions.add(Manifest.permission.POST_NOTIFICATIONS)
         val missing = permissions.filter {
             ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
