@@ -10,6 +10,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.*
+import android.media.audiofx.NoiseSuppressor
+import android.media.audiofx.AutomaticGainControl
 import android.os.*
 import android.util.Log
 import java.io.File
@@ -21,6 +23,8 @@ import kotlin.math.sqrt
 class MonitorService : Service() {
     private var capture: AudioRecord? = null
     private var playback: AudioTrack? = null
+    private var noiseSuppressor: NoiseSuppressor? = null
+    private var automaticGain: AutomaticGainControl? = null
     private var worker: Thread? = null
     private val stopping = AtomicBoolean(false)
     @Volatile private var monitoring = false
@@ -28,6 +32,8 @@ class MonitorService : Service() {
     private var pendingPath: String? = null
     private var finalPath: String? = null
     private var sampleRate = 24000
+    private var noiseReductionEnabled = true
+    private var autoLevelEnabled = false
     private var startedAt = 0L
     private var audioManager: AudioManager? = null
     private var previousMode = AudioManager.MODE_NORMAL
@@ -60,6 +66,8 @@ class MonitorService : Service() {
                 monitoring = intent.getBooleanExtra(EXTRA_LIVE_MONITOR, false)
                 monitorVolume = intent.getIntExtra(EXTRA_MONITOR_VOLUME, 65).coerceIn(0,100) / 100f
                 sampleRate = when(intent.getIntExtra(EXTRA_QUALITY,1).coerceIn(0,2)) { 0 -> 16000; 1 -> 24000; else -> 44100 }
+                noiseReductionEnabled = intent.getBooleanExtra(EXTRA_NOISE_REDUCTION, true)
+                autoLevelEnabled = intent.getBooleanExtra(EXTRA_AUTO_LEVEL, false)
                 beginCapture(path)
             }
             ACTION_STOP -> stopAndSave()
@@ -100,6 +108,12 @@ class MonitorService : Service() {
                 .setAudioFormat(AudioFormat.Builder().setSampleRate(sampleRate).setChannelMask(AudioFormat.CHANNEL_IN_MONO).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
                 .setBufferSizeInBytes(bufferSize).build()
             if (recorder.state != AudioRecord.STATE_INITIALIZED) throw IllegalStateException("Microphone could not be initialised.")
+            if (noiseReductionEnabled && NoiseSuppressor.isAvailable()) {
+                noiseSuppressor = NoiseSuppressor.create(recorder.audioSessionId)?.apply { enabled = true }
+            }
+            if (autoLevelEnabled && AutomaticGainControl.isAvailable()) {
+                automaticGain = AutomaticGainControl.create(recorder.audioSessionId)?.apply { enabled = true }
+            }
             val outputMin = AudioTrack.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
             val track = AudioTrack.Builder()
                 .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
@@ -199,8 +213,10 @@ class MonitorService : Service() {
     }
     private fun releaseAudio() {
         try { playback?.pause(); playback?.flush(); playback?.release() } catch (_:Exception) {}
+        try { noiseSuppressor?.release() } catch (_:Exception) {}
+        try { automaticGain?.release() } catch (_:Exception) {}
         try { capture?.release() } catch (_:Exception) {}
-        playback=null; capture=null; worker=null
+        playback=null; capture=null; worker=null; noiseSuppressor=null; automaticGain=null
     }
     private fun restoreRouting() {
         val manager=audioManager
@@ -241,6 +257,8 @@ class MonitorService : Service() {
         const val EXTRA_IS_RECORDING="is_recording"
         const val EXTRA_LIVE_MONITOR="live_monitor"
         const val EXTRA_MONITOR_VOLUME="monitor_volume"
+        const val EXTRA_NOISE_REDUCTION="noise_reduction"
+        const val EXTRA_AUTO_LEVEL="automatic_voice_level"
         const val EXTRA_DB="input_db"
         const val PREFERENCES="babylisten_state"
         const val KEY_STATUS="status"

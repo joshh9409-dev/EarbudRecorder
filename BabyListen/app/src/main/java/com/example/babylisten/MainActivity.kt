@@ -7,6 +7,9 @@ import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.media.MediaMetadataRetriever
@@ -56,14 +59,14 @@ class MainActivity : ComponentActivity() {
     private var liveVolume: SeekBar? = null
     private var liveLevel: TextView? = null
     private var levelBars: TextView? = null
+    private var meterView: LiveMeterView? = null
 
     private val statusReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: android.content.Context?, intent: Intent?) {
             if (intent?.action == MonitorService.ACTION_LEVEL) {
                 val db = intent.getIntExtra(MonitorService.EXTRA_DB, -90)
-                liveLevel?.text = "$db dB"
-                val filled = (((db + 90) * 12) / 90).coerceIn(0, 12)
-                levelBars?.text = "▮".repeat(filled) + "▯".repeat(12 - filled)
+                liveLevel?.text = "$db dBFS"
+                meterView?.setLevel(db)
                 return
             }
             if (intent?.action != MonitorService.ACTION_STATUS) return
@@ -136,6 +139,18 @@ class MainActivity : ComponentActivity() {
             setOnCheckedChangeListener { _, checked -> preferences.edit().putBoolean(KEY_LIVE_MONITOR, checked).apply() }
         }
         liveMonitorToggle = monitorToggle
+        val noiseReduction = CheckBox(this).apply {
+            text = "Noise reduction"
+            setTextColor(Color.WHITE)
+            isChecked = preferences.getBoolean(KEY_NOISE_REDUCTION, true)
+            setOnCheckedChangeListener { _, checked -> preferences.edit().putBoolean(KEY_NOISE_REDUCTION, checked).apply() }
+        }
+        val autoLevel = CheckBox(this).apply {
+            text = "Automatic voice level"
+            setTextColor(Color.WHITE)
+            isChecked = preferences.getBoolean(KEY_AUTO_LEVEL, false)
+            setOnCheckedChangeListener { _, checked -> preferences.edit().putBoolean(KEY_AUTO_LEVEL, checked).apply() }
+        }
         val volumeTitle = settingsLabel("LIVE MONITOR VOLUME")
         val volume = SeekBar(this).apply {
             max = 100
@@ -158,6 +173,8 @@ class MainActivity : ComponentActivity() {
         settingsPanel.addView(qualityGroup)
         settingsPanel.addView(liveTitle)
         settingsPanel.addView(monitorToggle)
+        settingsPanel.addView(noiseReduction)
+        settingsPanel.addView(autoLevel)
         settingsPanel.addView(volumeTitle)
         settingsPanel.addView(volume)
         settingsPanel.addView(settingsNote)
@@ -175,10 +192,12 @@ class MainActivity : ComponentActivity() {
         }
         val meterTitle = TextView(this).apply { text = "LIVE NOISE LEVEL"; setTextColor(GOLD); textSize=14f; typeface=Typeface.DEFAULT_BOLD }
         val meterRow = LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL; gravity=Gravity.CENTER_VERTICAL }
-        val meterDb = TextView(this).apply { text="-- dB"; setTextColor(Color.WHITE); textSize=22f; typeface=Typeface.DEFAULT_BOLD }
-        val meterGraph = TextView(this).apply { text="▯▯▯▯▯▯▯▯▯▯▯▯"; setTextColor(0xFF38D65A.toInt()); textSize=20f; setPadding(dp(12),0,0,0) }
-        liveLevel=meterDb; levelBars=meterGraph; meterRow.addView(meterDb); meterRow.addView(meterGraph)
-        liveMeterPanel.addView(meterTitle); liveMeterPanel.addView(meterRow)
+        val meterDb = TextView(this).apply { text="-- dBFS"; setTextColor(Color.WHITE); textSize=20f; typeface=Typeface.DEFAULT_BOLD }
+        val meter = LiveMeterView(this).apply { layoutParams = LinearLayout.LayoutParams(0, dp(32), 1f).apply { marginStart = dp(16) } }
+        liveLevel=meterDb; meterView=meter
+        meterRow.addView(meterDb); meterRow.addView(meter)
+        val meterCaption = TextView(this).apply { text="INPUT SIGNAL  ·  LIVE"; setTextColor(0xFF9A9A9A.toInt()); textSize=10f; letterSpacing=.12f; setPadding(0,dp(5),0,0) }
+        liveMeterPanel.addView(meterTitle); liveMeterPanel.addView(meterRow); liveMeterPanel.addView(meterCaption)
         val start = makeButton("START RECORDING", RED)
         val stop = makeButton("STOP AND SAVE", GOLD)
         val playbackTimeLabel = TextView(this).apply {
@@ -318,6 +337,8 @@ class MainActivity : ComponentActivity() {
             .putExtra(MonitorService.EXTRA_QUALITY, preferences.getInt(KEY_QUALITY, 1).coerceIn(0, 2))
             .putExtra(MonitorService.EXTRA_LIVE_MONITOR, preferences.getBoolean(KEY_LIVE_MONITOR, false))
             .putExtra(MonitorService.EXTRA_MONITOR_VOLUME, preferences.getInt(KEY_MONITOR_VOLUME, 65))
+            .putExtra(MonitorService.EXTRA_NOISE_REDUCTION, preferences.getBoolean(KEY_NOISE_REDUCTION, true))
+            .putExtra(MonitorService.EXTRA_AUTO_LEVEL, preferences.getBoolean(KEY_AUTO_LEVEL, false))
         try {
             ContextCompat.startForegroundService(this, intent)
             status.text = "Starting recording…"
@@ -595,6 +616,38 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+
+    private class LiveMeterView(context: android.content.Context) : View(context) {
+        private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF303030.toInt() }
+        private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val bounds = RectF()
+        private var level = -90
+        fun setLevel(value: Int) { level = value.coerceIn(-90, 0); invalidate() }
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val h = height.toFloat()
+            val w = width.toFloat()
+            if (w <= 0f || h <= 0f) return
+            val count = 30
+            val gap = 3f * resources.displayMetrics.density
+            val segW = (w - gap * (count - 1)) / count
+            val active = (((level + 90) / 90f) * count).toInt().coerceIn(0, count)
+            for (i in 0 until count) {
+                val left = i * (segW + gap)
+                bounds.set(left, h * .18f, left + segW, h * .82f)
+                canvas.drawRoundRect(bounds, h * .18f, h * .18f, trackPaint)
+                if (i < active) {
+                    fillPaint.color = when {
+                        i >= 25 -> 0xFFFF4B4B.toInt()
+                        i >= 19 -> 0xFFFFB547.toInt()
+                        else -> 0xFF45D483.toInt()
+                    }
+                    canvas.drawRoundRect(bounds, h * .18f, h * .18f, fillPaint)
+                }
+            }
+        }
+    }
+
     private fun settingsLabel(label: String) = TextView(this).apply {
         text = label
         textSize = 13f
@@ -636,6 +689,8 @@ class MainActivity : ComponentActivity() {
         private const val KEY_QUALITY = "recording_quality"
         private const val KEY_LIVE_MONITOR = "live_monitor"
         private const val KEY_MONITOR_VOLUME = "monitor_volume"
+        private const val KEY_NOISE_REDUCTION = "noise_reduction"
+        private const val KEY_AUTO_LEVEL = "automatic_voice_level"
         private const val RED = 0xFFB51224.toInt()
         private const val GOLD = 0xFFD6AE45.toInt()
         private const val DARK_GOLD = 0xFFC49A32.toInt()
