@@ -1,5 +1,6 @@
 package com.example.babylisten
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -14,6 +15,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.content.pm.PackageManager
 import android.util.Log
 import java.io.File
 
@@ -76,8 +78,12 @@ class MonitorService : Service() {
             candidate.setAudioSamplingRate(44100)
             candidate.setOutputFile(path)
 
-            val bluetoothInput = manager.getDevices(AudioManager.GET_DEVICES_INPUTS)
-                .firstOrNull { isBluetoothAudioDevice(it) }
+            val hasBluetoothPermission = Build.VERSION.SDK_INT < 31 ||
+                checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+            val bluetoothInput = if (hasBluetoothPermission) {
+                manager.getDevices(AudioManager.GET_DEVICES_INPUTS)
+                    .firstOrNull { isBluetoothAudioDevice(it) }
+            } else null
             if (bluetoothInput != null && !candidate.setPreferredDevice(bluetoothInput)) {
                 Log.w(TAG, "Android rejected the preferred Bluetooth input device")
             }
@@ -116,6 +122,11 @@ class MonitorService : Service() {
     }
 
     private fun prepareBluetoothRouting(manager: AudioManager) {
+        if (Build.VERSION.SDK_INT >= 31 &&
+            checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
+            Log.w(TAG, "Bluetooth permission not granted; recording will use Android default microphone")
+            return
+        }
         previousAudioMode = manager.mode
         if (Build.VERSION.SDK_INT >= 31) {
             val communicationDevice = manager.availableCommunicationDevices
