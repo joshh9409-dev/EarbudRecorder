@@ -83,7 +83,7 @@ class MonitorService : Service() {
             if (preferredBluetoothInput != null) {
                 if (!candidate.setPreferredDevice(preferredBluetoothInput)) {
                     bluetoothInputSelectionNote = "Android rejected the preferred Bluetooth microphone input."
-                    Log.w(TAG, bluetoothInputSelectionNote)
+                    Log.w(TAG, bluetoothInputSelectionNote ?: "Bluetooth microphone routing warning")
                     selectedBluetoothInput = null
                 } else {
                     selectedBluetoothInput = preferredBluetoothInput
@@ -131,7 +131,7 @@ class MonitorService : Service() {
         if (Build.VERSION.SDK_INT >= 31 &&
             checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
             bluetoothInputSelectionNote = "Bluetooth permission is missing; Android will use its default microphone."
-            Log.w(TAG, bluetoothInputSelectionNote)
+            Log.w(TAG, bluetoothInputSelectionNote ?: "Bluetooth microphone routing warning")
             return null
         }
 
@@ -170,7 +170,7 @@ class MonitorService : Service() {
 
         bluetoothInputSelectionNote =
             "Android exposes multiple Bluetooth microphone inputs but does not label one as the right earbud. No side was guessed."
-        Log.w(TAG, bluetoothInputSelectionNote)
+        Log.w(TAG, bluetoothInputSelectionNote ?: "Bluetooth microphone routing warning")
         return null
     }
 
