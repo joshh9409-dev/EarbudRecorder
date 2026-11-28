@@ -14,10 +14,11 @@ import android.media.MediaPlayer
 import android.media.audiofx.LoudnessEnhancer
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.Gravity
 import android.view.View
 import android.widget.Button
-import android.widget.CheckBox
 import android.widget.RadioButton
 import android.widget.RadioGroup
 import android.widget.LinearLayout
@@ -40,6 +41,14 @@ class MainActivity : ComponentActivity() {
     private var loudnessEnhancer: LoudnessEnhancer? = null
     private var playingFile: File? = null
     private var playerPrepared = false
+    private var playbackSeeking = false
+    private var playbackPanel: LinearLayout? = null
+    private var playbackSeekBar: SeekBar? = null
+    private var playbackPosition: TextView? = null
+    private val playbackHandler = Handler(Looper.getMainLooper())
+    private val playbackProgressRunnable = object : Runnable {
+        override fun run() { updatePlaybackProgress() }
+    }
     private var receiverRegistered = false
     private lateinit var preferences: SharedPreferences
 
@@ -107,25 +116,13 @@ class MainActivity : ComponentActivity() {
         )
         qualityOptions.forEach { qualityGroup.addView(it) }
         qualityGroup.check(preferences.getInt(KEY_QUALITY, 1).coerceIn(0, 2))
-        val noiseReduction = CheckBox(this).apply {
-            text = "Noise reduction (reduce steady background noise)"
-            setTextColor(Color.WHITE)
-            isChecked = preferences.getBoolean(KEY_NOISE_REDUCTION, true)
-        }
-        val autoLevel = CheckBox(this).apply {
-            text = "Automatic voice level (help quieter speech)"
-            setTextColor(Color.WHITE)
-            isChecked = preferences.getBoolean(KEY_AUTO_LEVEL, true)
-        }
         val settingsNote = TextView(this).apply {
-            text = "These settings apply to the next recording. Processing support depends on your earbuds and phone."
+            text = "Higher sample rates may not be available on every Bluetooth route or phone."
             textSize = 12f
             setTextColor(Color.LTGRAY)
         }
         settingsPanel.addView(qualityTitle)
         settingsPanel.addView(qualityGroup)
-        settingsPanel.addView(noiseReduction)
-        settingsPanel.addView(autoLevel)
         settingsPanel.addView(settingsNote)
         settingsPanel.visibility = View.GONE
         settingsButton.setOnClickListener {
@@ -136,14 +133,53 @@ class MainActivity : ComponentActivity() {
         qualityGroup.setOnCheckedChangeListener { _, checkedId ->
             if (checkedId in 0..2) preferences.edit().putInt(KEY_QUALITY, checkedId).apply()
         }
-        noiseReduction.setOnCheckedChangeListener { _, checked ->
-            preferences.edit().putBoolean(KEY_NOISE_REDUCTION, checked).apply()
-        }
-        autoLevel.setOnCheckedChangeListener { _, checked ->
-            preferences.edit().putBoolean(KEY_AUTO_LEVEL, checked).apply()
-        }
         val start = makeButton("START RECORDING", RED)
         val stop = makeButton("STOP AND SAVE", GOLD)
+        val playbackTimeLabel = TextView(this).apply {
+            text = "00:00 / 00:00"
+            textSize = 13f
+            setTextColor(Color.WHITE)
+            typeface = Typeface.DEFAULT_BOLD
+        }
+        val playbackSeek = SeekBar(this).apply {
+            max = 1
+            progressTintList = android.content.res.ColorStateList.valueOf(GOLD)
+            thumbTintList = android.content.res.ColorStateList.valueOf(RED)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                    if (fromUser && playerPrepared) {
+                        val duration = player?.duration?.toLong() ?: 0L
+                        playbackPosition?.text = "${formatDuration(progress.toLong())} / ${formatDuration(duration)}"
+                    }
+                }
+                override fun onStartTrackingTouch(seekBar: SeekBar?) {
+                    playbackSeeking = true
+                }
+                override fun onStopTrackingTouch(seekBar: SeekBar?) {
+                    playbackSeeking = false
+                    val active = player
+                    if (active != null && playerPrepared) {
+                        try {
+                            active.seekTo(seekBar?.progress ?: 0)
+                            updatePlaybackProgress()
+                        } catch (_: Exception) {
+                            status.text = "Couldn't seek within this recording."
+                        }
+                    }
+                }
+            })
+        }
+        val playbackControls = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(8), dp(12), dp(6))
+            background = rounded(BG_CARD, GOLD, 1)
+            visibility = View.GONE
+            addView(playbackTimeLabel)
+            addView(playbackSeek)
+        }
+        playbackPanel = playbackControls
+        playbackSeekBar = playbackSeek
+        playbackPosition = playbackTimeLabel
         val heading = TextView(this).apply {
             text = "SAVED RECORDINGS"
             textSize = 19f
@@ -170,6 +206,9 @@ class MainActivity : ComponentActivity() {
         ).apply { bottomMargin = dp(9) })
         layout.addView(start, matchWidth())
         layout.addView(stop, matchWidth())
+        layout.addView(playbackControls, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = dp(9) })
         layout.addView(heading)
         layout.addView(scrollView, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
@@ -230,8 +269,6 @@ class MainActivity : ComponentActivity() {
             .setAction(MonitorService.ACTION_START)
             .putExtra(MonitorService.EXTRA_OUTPUT, file.absolutePath)
             .putExtra(MonitorService.EXTRA_QUALITY, preferences.getInt(KEY_QUALITY, 1).coerceIn(0, 2))
-            .putExtra(MonitorService.EXTRA_NOISE_REDUCTION, preferences.getBoolean(KEY_NOISE_REDUCTION, true))
-            .putExtra(MonitorService.EXTRA_AUTO_LEVEL, preferences.getBoolean(KEY_AUTO_LEVEL, true))
         try {
             ContextCompat.startForegroundService(this, intent)
             status.text = "Starting recording…"
@@ -280,7 +317,13 @@ class MainActivity : ComponentActivity() {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
             }
-            val playPause = makeButton(if (playingFile?.absolutePath == file.absolutePath && player?.isPlaying == true) "PAUSE" else "PLAY", RED)
+            val isCurrentPlayback = playingFile?.absolutePath == file.absolutePath && player != null
+            val playPauseLabel = when {
+                isCurrentPlayback && !playerPrepared -> "PREPARING…"
+                isCurrentPlayback && player?.isPlaying == true -> "PAUSE"
+                else -> "PLAY"
+            }
+            val playPause = makeButton(playPauseLabel, RED)
             val delete = makeButton("DELETE", DARK_GOLD)
             actions.addView(playPause, LinearLayout.LayoutParams(0, dp(44), 1f).apply { marginEnd = dp(8) })
             actions.addView(delete, LinearLayout.LayoutParams(0, dp(44), 1f))
@@ -318,7 +361,8 @@ class MainActivity : ComponentActivity() {
             }
             playPause.setOnClickListener {
                 if (playingFile?.absolutePath == file.absolutePath && player != null) {
-                    togglePause(playPause)
+                    if (playerPrepared) togglePause()
+                    else status.text = "Preparing playback…"
                 } else {
                     play(file)
                 }
@@ -370,11 +414,20 @@ class MainActivity : ComponentActivity() {
         val candidate = MediaPlayer()
         player = candidate
         playingFile = file
+        playerPrepared = false
         candidate.setOnPreparedListener {
             if (player === it) {
+                playerPrepared = true
                 applyPlaybackBoost(preferences.getInt(boostKey(file), 0).coerceIn(0, MAX_BOOST_MB))
+                val duration = it.duration.coerceAtLeast(1)
+                playbackSeekBar?.max = duration
+                playbackSeekBar?.progress = 0
+                playbackPosition?.text = "00:00 / ${formatDuration(duration.toLong())}"
+                playbackPanel?.visibility = View.VISIBLE
                 it.start()
                 status.text = "Playing ${file.name}"
+                playbackHandler.removeCallbacks(playbackProgressRunnable)
+                playbackHandler.post(playbackProgressRunnable)
                 refreshRecordings()
             }
         }
@@ -382,6 +435,8 @@ class MainActivity : ComponentActivity() {
             if (player === it) {
                 player = null
                 playingFile = null
+                playerPrepared = false
+                clearPlaybackUi()
                 releasePlaybackBoost()
                 it.release()
                 status.text = "Playback finished."
@@ -392,7 +447,9 @@ class MainActivity : ComponentActivity() {
             if (player === mediaPlayer) {
                 player = null
                 playingFile = null
+                playerPrepared = false
             }
+            clearPlaybackUi()
             releasePlaybackBoost()
             mediaPlayer.release()
             status.text = "Playback failed (error $what, $extra)."
@@ -405,23 +462,48 @@ class MainActivity : ComponentActivity() {
             status.text = "Preparing playback…"
             refreshRecordings()
         } catch (error: Exception) {
-            if (player === candidate) {
-                player = null
-                playingFile = null
-            }
-            candidate.release()
+            if (player === candidate) stopCurrentPlayback() else candidate.release()
             status.text = "Couldn't play recording: ${error.message ?: "unknown error"}"
         }
     }
 
-    private fun togglePause(button: Button? = null) {
+    private fun updatePlaybackProgress() {
         val active = player ?: return
+        if (!playerPrepared) return
+        try {
+            val duration = active.duration.coerceAtLeast(1)
+            val position = active.currentPosition.coerceIn(0, duration)
+            if (!playbackSeeking) playbackSeekBar?.progress = position
+            playbackPosition?.text = "${formatDuration(position.toLong())} / ${formatDuration(duration.toLong())}"
+            if (active.isPlaying) playbackHandler.postDelayed(playbackProgressRunnable, 500)
+        } catch (_: Exception) {
+            status.text = "Playback progress is temporarily unavailable."
+        }
+    }
+
+    private fun clearPlaybackUi() {
+        playbackHandler.removeCallbacks(playbackProgressRunnable)
+        playbackSeekBar?.progress = 0
+        playbackPosition?.text = "00:00 / 00:00"
+        playbackPanel?.visibility = View.GONE
+        playbackSeeking = false
+    }
+
+    private fun togglePause() {
+        val active = player ?: return
+        if (!playerPrepared) {
+            status.text = "Preparing playback…"
+            return
+        }
         try {
             if (active.isPlaying) {
                 active.pause()
+                playbackHandler.removeCallbacks(playbackProgressRunnable)
                 status.text = "Playback paused."
             } else {
                 active.start()
+                playbackHandler.removeCallbacks(playbackProgressRunnable)
+                playbackHandler.post(playbackProgressRunnable)
                 status.text = "Playback resumed."
             }
         } catch (_: Exception) {
@@ -452,6 +534,8 @@ class MainActivity : ComponentActivity() {
         val active = player
         player = null
         playingFile = null
+        playerPrepared = false
+        clearPlaybackUi()
         releasePlaybackBoost()
         if (active != null) {
             try { if (active.isPlaying) active.stop() } catch (_: Exception) {}
@@ -498,8 +582,6 @@ class MainActivity : ComponentActivity() {
     companion object {
         private const val MAX_BOOST_MB = 3000
         private const val KEY_QUALITY = "recording_quality"
-        private const val KEY_NOISE_REDUCTION = "noise_reduction"
-        private const val KEY_AUTO_LEVEL = "automatic_voice_level"
         private const val RED = 0xFFB51224.toInt()
         private const val GOLD = 0xFFD6AE45.toInt()
         private const val DARK_GOLD = 0xFFC49A32.toInt()
