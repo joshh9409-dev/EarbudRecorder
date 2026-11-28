@@ -356,6 +356,41 @@ class MonitorService : Service() {
     private fun writeIntLE(f: RandomAccessFile, v:Int) { f.write(v and 255); f.write((v shr 8) and 255); f.write((v shr 16) and 255); f.write((v shr 24) and 255) }
     private fun writeShortLE(f: RandomAccessFile, v:Int) { f.write(v and 255); f.write((v shr 8) and 255) }
 
+    private fun isFinalizedWav(file: File): Boolean {
+        return try {
+            RandomAccessFile(file, "r").use { input ->
+                if (input.length() <= 44L) return@use false
+                val header = ByteArray(44)
+                input.readFully(header)
+                fun ascii(offset: Int, length: Int) =
+                    String(header, offset, length, Charsets.US_ASCII)
+                fun unsignedShort(offset: Int): Int =
+                    (header[offset].toInt() and 0xff) or
+                        ((header[offset + 1].toInt() and 0xff) shl 8)
+                fun unsignedInt(offset: Int): Long =
+                    (header[offset].toLong() and 0xffL) or
+                        ((header[offset + 1].toLong() and 0xffL) shl 8) or
+                        ((header[offset + 2].toLong() and 0xffL) shl 16) or
+                        ((header[offset + 3].toLong() and 0xffL) shl 24)
+
+                val sampleRate = unsignedInt(24)
+                val dataBytes = unsignedInt(40)
+                val actualDataBytes = input.length() - 44L
+                ascii(0, 4) == "RIFF" && ascii(8, 4) == "WAVE" &&
+                    ascii(12, 4) == "fmt " && ascii(36, 4) == "data" &&
+                    unsignedInt(4) == 36L + dataBytes &&
+                    unsignedInt(16) == 16L && unsignedShort(20) == 1 &&
+                    unsignedShort(22) == 1 && sampleRate in listOf(16000L, 24000L, 44100L) &&
+                    unsignedInt(28) == sampleRate * 2L && unsignedShort(32) == 2 &&
+                    unsignedShort(34) == 16 && dataBytes > 0L &&
+                    dataBytes == actualDataBytes && dataBytes % 2L == 0L
+            }
+        } catch (error: Exception) {
+            Log.w(TAG, "Could not validate the completed WAV file", error)
+            false
+        }
+    }
+
     private fun stopAndSave(reason: String? = null) {
         if (capture == null) {
             handler.removeCallbacks(finalizationRetry)
@@ -394,9 +429,10 @@ class MonitorService : Service() {
         releaseAudio()
         var saved: File? = null
         if (pending != null && destination != null && pending.exists() &&
-            pending.length() > 44 && !destination.exists()) {
+            !destination.exists() && isFinalizedWav(pending)) {
             if (pending.renameTo(destination)) saved = destination else pending.delete()
         } else {
+            // Never expose a file whose WAV header or data length was not finalised correctly.
             pending?.delete()
         }
         pendingPath = null
