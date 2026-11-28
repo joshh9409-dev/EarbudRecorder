@@ -3,6 +3,7 @@ package com.example.babylisten
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
@@ -10,106 +11,291 @@ import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.media.MediaRecorder
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.util.Log
 import java.io.File
 
 class MonitorService : Service() {
     private var recorder: MediaRecorder? = null
     private var outputPath: String? = null
+    private var audioManager: AudioManager? = null
+    private var previousAudioMode: Int? = null
+    private var communicationDeviceSelected = false
+    private var foregroundStarted = false
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         createChannel()
         when (intent?.action) {
-            ACTION_STOP -> stopAndSave()
             ACTION_START -> {
+                if (recorder != null) {
+                    reportStatus("A recording is already running.", true)
+                    return START_NOT_STICKY
+                }
                 val path = intent.getStringExtra(EXTRA_OUTPUT)
                 if (path.isNullOrBlank()) {
-                    stopSelf()
+                    reportStatus("Recording could not start: no output file was provided.", false)
+                    stopSelf(startId)
                     return START_NOT_STICKY
                 }
                 startForeground(NOTIFICATION_ID, notification("Preparing recording…"))
+                foregroundStarted = true
+                reportStatus("Preparing recording…", false)
                 startRecording(path)
             }
+            ACTION_STOP -> stopAndSave()
+            else -> if (recorder == null) stopSelf(startId)
         }
         return START_NOT_STICKY
     }
 
     private fun startRecording(path: String) {
-        if (recorder != null) return
+        var candidate: MediaRecorder? = null
         try {
             File(path).parentFile?.mkdirs()
-            val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-            val bluetoothMic = audioManager.getDevices(AudioManager.GET_DEVICES_INPUTS)
-                .firstOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }
+            val manager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            audioManager = manager
+            prepareBluetoothRouting(manager)
 
-            val mediaRecorder = if (Build.VERSION.SDK_INT >= 31) MediaRecorder(this) else MediaRecorder()
-            mediaRecorder.setAudioSource(MediaRecorder.AudioSource.MIC)
-            mediaRecorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-            mediaRecorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-            mediaRecorder.setAudioEncodingBitRate(128000)
-            mediaRecorder.setAudioSamplingRate(44100)
-            mediaRecorder.setOutputFile(path)
-            if (bluetoothMic != null) {
-                mediaRecorder.setPreferredDevice(bluetoothMic)
+            candidate = if (Build.VERSION.SDK_INT >= 31) MediaRecorder(this) else MediaRecorder()
+            candidate.setAudioSource(MediaRecorder.AudioSource.MIC)
+            candidate.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+            candidate.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+            candidate.setAudioEncodingBitRate(128000)
+            candidate.setAudioSamplingRate(44100)
+            candidate.setOutputFile(path)
+
+            val bluetoothInput = manager.getDevices(AudioManager.GET_DEVICES_INPUTS)
+                .firstOrNull { isBluetoothAudioDevice(it) }
+            if (bluetoothInput != null && !candidate.setPreferredDevice(bluetoothInput)) {
+                Log.w(TAG, "Android rejected the preferred Bluetooth input device")
             }
-            mediaRecorder.prepare()
-            mediaRecorder.start()
-            recorder = mediaRecorder
+
+            candidate.setOnErrorListener { _, what, extra ->
+                Log.e(TAG, "MediaRecorder error: what=$what extra=$extra")
+                if (recorder != null) {
+                    stopAndSave("Recording stopped because the recorder reported an error.")
+                }
+            }
+            candidate.prepare()
+            candidate.start()
+            recorder = candidate
             outputPath = path
-            updateNotification(if (bluetoothMic != null) "Recording using Bluetooth microphone" else "Recording; Android selected the microphone")
+
+            candidate.addOnRoutingChangedListener(
+                { routing -> updateRouteStatus(routing.routedDevice) },
+                Handler(Looper.getMainLooper())
+            )
+            updateRouteStatus(candidate.routedDevice)
         } catch (error: Exception) {
-            Log.e("BabyListen", "Recording failed", error)
-            try { recorder?.release() } catch (_: Exception) {}
+            Log.e(TAG, "Recording failed", error)
+            try {
+                candidate?.release()
+            } catch (releaseError: Exception) {
+                Log.w(TAG, "Could not release failed recorder", releaseError)
+            }
             recorder = null
-            outputPath?.let { File(it).delete() }
             outputPath = null
-            updateNotification("Recording failed: ${error.message ?: "unknown error"}")
-            stopForeground(STOP_FOREGROUND_REMOVE)
+            File(path).delete()
+            releaseBluetoothRouting()
+            reportStatus("Recording failed: ${error.message ?: "unknown error"}", false)
+            stopForegroundIfNeeded()
             stopSelf()
         }
     }
 
-    private fun stopAndSave() {
+    private fun prepareBluetoothRouting(manager: AudioManager) {
+        previousAudioMode = manager.mode
+        if (Build.VERSION.SDK_INT >= 31) {
+            val communicationDevice = manager.availableCommunicationDevices
+                .firstOrNull { isBluetoothAudioDevice(it) }
+            if (communicationDevice != null) {
+                manager.mode = AudioManager.MODE_IN_COMMUNICATION
+                communicationDeviceSelected = manager.setCommunicationDevice(communicationDevice)
+                if (communicationDeviceSelected) {
+                    Log.i(TAG, "Requested Bluetooth communication route: ${communicationDevice.productName}")
+                    return
+                }
+                Log.w(TAG, "Android rejected the Bluetooth communication route")
+                previousAudioMode?.let { manager.mode = it }
+                previousAudioMode = null
+            }
+        }
+    }
+
+    private fun isBluetoothAudioDevice(device: AudioDeviceInfo): Boolean {
+        if (device.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO) return true
+        return Build.VERSION.SDK_INT >= 33 && device.type == AudioDeviceInfo.TYPE_BLE_HEADSET
+    }
+
+    private fun updateRouteStatus(device: AudioDeviceInfo?) {
+        val message = when {
+            device != null && isBluetoothAudioDevice(device) -> {
+                val name = device.productName?.toString()?.takeIf { it.isNotBlank() }
+                if (name == null) "Recording from Bluetooth microphone."
+                else "Recording from Bluetooth microphone ($name)."
+            }
+            device == null && communicationDeviceSelected ->
+                "Recording started. Android has not confirmed the Bluetooth microphone route yet."
+            device == null ->
+                "Recording started. Android has not reported the active microphone route."
+            device.type == AudioDeviceInfo.TYPE_BUILTIN_MIC ->
+                "Recording from the phone microphone. The Bluetooth microphone is not active."
+            else -> "Recording from the microphone selected by Android."
+        }
+        reportStatus(message, true)
+    }
+
+    private fun stopAndSave(reason: String? = null) {
         val active = recorder
+        val path = outputPath
         recorder = null
-        try {
-            active?.stop()
-            active?.release()
-            val file = outputPath?.let { File(it) }
-            updateNotification(if (file != null && file.exists() && file.length() > 0) "Recording saved" else "No recording was saved")
-        } catch (error: Exception) {
-            Log.e("BabyListen", "Could not finalise recording", error)
-            outputPath?.let { File(it).delete() }
-            updateNotification("Recording was too short or could not be saved")
-        } finally {
-            outputPath = null
-            stopForeground(STOP_FOREGROUND_REMOVE)
+        outputPath = null
+
+        if (active == null) {
+            reportStatus("No active recording to stop.", false)
+            releaseBluetoothRouting()
+            stopForegroundIfNeeded()
             stopSelf()
+            return
+        }
+
+        var savedFile: File? = null
+        try {
+            active.stop()
+            val file = path?.let { File(it) }
+            if (file != null && file.exists() && file.length() > 0L) {
+                savedFile = file
+            } else {
+                path?.let { File(it).delete() }
+            }
+        } catch (error: Exception) {
+            Log.e(TAG, "Could not finalise recording", error)
+            path?.let { File(it).delete() }
+        } finally {
+            try {
+                active.release()
+            } catch (error: Exception) {
+                Log.w(TAG, "Could not release recorder", error)
+            }
+            releaseBluetoothRouting()
+        }
+
+        val message = when {
+            reason != null -> reason
+            savedFile != null -> "Recording saved: ${savedFile.name}"
+            else -> "Recording was too short or could not be saved."
+        }
+        reportStatus(message, false)
+        stopForegroundIfNeeded()
+        stopSelf()
+    }
+
+    private fun releaseBluetoothRouting() {
+        val manager = audioManager
+        if (manager != null) {
+            try {
+                if (Build.VERSION.SDK_INT >= 31 && communicationDeviceSelected) {
+                    manager.clearCommunicationDevice()
+                }
+                previousAudioMode?.let { manager.mode = it }
+            } catch (error: Exception) {
+                Log.w(TAG, "Could not restore the previous audio route", error)
+            }
+        }
+        communicationDeviceSelected = false
+        previousAudioMode = null
+        audioManager = null
+    }
+
+    private fun reportStatus(message: String, isRecording: Boolean) {
+        getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).edit()
+            .putString(KEY_STATUS, message)
+            .putBoolean(KEY_RECORDING, isRecording)
+            .apply()
+
+        if (foregroundStarted) {
+            getSystemService(NotificationManager::class.java)
+                .notify(NOTIFICATION_ID, notification(message))
+        }
+
+        sendBroadcast(
+            Intent(ACTION_STATUS)
+                .setPackage(packageName)
+                .putExtra(EXTRA_STATUS, message)
+                .putExtra(EXTRA_IS_RECORDING, isRecording)
+        )
+    }
+
+    private fun stopForegroundIfNeeded() {
+        if (foregroundStarted) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            foregroundStarted = false
         }
     }
 
     private fun createChannel() {
         if (Build.VERSION.SDK_INT >= 26) {
             val manager = getSystemService(NotificationManager::class.java)
-            manager.createNotificationChannel(NotificationChannel(CHANNEL_ID, "BabyListen recording", NotificationManager.IMPORTANCE_LOW))
+            manager.createNotificationChannel(
+                NotificationChannel(
+                    CHANNEL_ID,
+                    "BabyListen recording",
+                    NotificationManager.IMPORTANCE_LOW
+                )
+            )
         }
     }
 
     private fun notification(message: String): Notification {
-        val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, CHANNEL_ID) else Notification.Builder(this)
-        return builder.setContentTitle("BabyListen").setContentText(message)
-            .setSmallIcon(android.R.drawable.ic_btn_speak_now).setOngoing(true).build()
-    }
-
-    private fun updateNotification(message: String) {
-        getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification(message))
+        val stopIntent = Intent(this, MonitorService::class.java).setAction(ACTION_STOP)
+        val stopPendingIntent = PendingIntent.getService(
+            this,
+            STOP_REQUEST_CODE,
+            stopIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        return Notification.Builder(this, CHANNEL_ID)
+            .setContentTitle("BabyListen")
+            .setContentText(message)
+            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+            .setOngoing(true)
+            .addAction(android.R.drawable.ic_media_pause, "Stop", stopPendingIntent)
+            .build()
     }
 
     override fun onDestroy() {
-        try { recorder?.stop() } catch (_: Exception) {}
-        recorder?.release()
+        val active = recorder
+        val path = outputPath
         recorder = null
+        outputPath = null
+        if (active != null) {
+            var saved = false
+            try {
+                active.stop()
+                val file = path?.let { File(it) }
+                saved = file != null && file.exists() && file.length() > 0L
+            } catch (error: Exception) {
+                Log.e(TAG, "Recording was interrupted before it could be finalised", error)
+                path?.let { File(it).delete() }
+            } finally {
+                try {
+                    active.release()
+                } catch (error: Exception) {
+                    Log.w(TAG, "Could not release recorder during service shutdown", error)
+                }
+                releaseBluetoothRouting()
+            }
+            reportStatus(
+                if (saved) "Recording saved after the service stopped."
+                else "Recording was interrupted and could not be saved.",
+                false
+            )
+        } else {
+            releaseBluetoothRouting()
+        }
+        foregroundStarted = false
         super.onDestroy()
     }
 
@@ -118,8 +304,16 @@ class MonitorService : Service() {
     companion object {
         const val ACTION_START = "com.example.babylisten.START_RECORDING"
         const val ACTION_STOP = "com.example.babylisten.STOP_RECORDING"
+        const val ACTION_STATUS = "com.example.babylisten.RECORDING_STATUS"
         const val EXTRA_OUTPUT = "output_path"
+        const val EXTRA_STATUS = "status_message"
+        const val EXTRA_IS_RECORDING = "is_recording"
+        const val PREFERENCES = "babylisten_state"
+        const val KEY_STATUS = "status"
+        const val KEY_RECORDING = "recording"
+        private const val TAG = "BabyListen"
         private const val CHANNEL_ID = "babylisten_recording"
         private const val NOTIFICATION_ID = 7
+        private const val STOP_REQUEST_CODE = 8
     }
 }
