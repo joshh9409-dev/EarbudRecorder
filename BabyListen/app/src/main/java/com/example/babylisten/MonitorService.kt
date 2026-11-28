@@ -97,8 +97,7 @@ class MonitorService : Service() {
             candidate.setOutputFile(path)
             val reduceNoise = intent.getBooleanExtra(EXTRA_NOISE_REDUCTION, true)
             val autoLevel = intent.getBooleanExtra(EXTRA_AUTO_LEVEL, true)
-            processingNote = configureVoiceProcessing(candidate.audioSessionId, reduceNoise, autoLevel)
-
+            
             if (preferredBluetoothInput != null) {
                 if (!candidate.setPreferredDevice(preferredBluetoothInput)) {
                     bluetoothInputSelectionNote = "Android rejected the preferred Bluetooth microphone input."
@@ -117,6 +116,7 @@ class MonitorService : Service() {
                 }
             }
             candidate.prepare()
+            processingNote = configureVoiceProcessing(candidate.audioSessionId, reduceNoise, autoLevel)
             candidate.start()
             recorder = candidate
             outputPath = path
