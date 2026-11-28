@@ -11,12 +11,11 @@ import android.content.Intent
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.media.MediaRecorder
-import android.media.audiofx.AutomaticGainControl
-import android.media.audiofx.NoiseSuppressor
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
 import android.content.pm.PackageManager
 import android.util.Log
 import java.io.File
@@ -24,15 +23,22 @@ import java.io.File
 class MonitorService : Service() {
     private var recorder: MediaRecorder? = null
     private var outputPath: String? = null
+    private var finalOutputPath: String? = null
     private var audioManager: AudioManager? = null
     private var previousAudioMode: Int? = null
     private var communicationDeviceSelected = false
-    private var selectedBluetoothInput: AudioDeviceInfo? = null
     private var bluetoothInputSelectionNote: String? = null
     private var foregroundStarted = false
-    private var noiseSuppressor: NoiseSuppressor? = null
-    private var automaticGainControl: AutomaticGainControl? = null
-    private var processingNote = ""
+    private var recordingStartedAtElapsedMs = 0L
+    private var recordingStatusBase = "Recording"
+    private val elapsedHandler = Handler(Looper.getMainLooper())
+    private val elapsedUpdateRunnable = object : Runnable {
+        override fun run() {
+            if (recorder == null || recordingStartedAtElapsedMs == 0L) return
+            reportRecordingStatus()
+            elapsedHandler.postDelayed(this, 1000L)
+        }
+    }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         createChannel()
@@ -56,10 +62,9 @@ class MonitorService : Service() {
             ACTION_STOP -> stopAndSave()
             ACTION_QUERY -> {
                 if (recorder != null) {
-                    val currentStatus = getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
-                        .getString(KEY_STATUS, "Recording…") ?: "Recording…"
-                    reportStatus(currentStatus, true)
+                    reportRecordingStatus()
                 } else {
+                    cleanupOrphanedPendingFiles()
                     reportStatus("Ready. No recording is running.", false)
                     stopSelf(startId)
                 }
@@ -71,8 +76,12 @@ class MonitorService : Service() {
 
     private fun startRecording(path: String, intent: Intent) {
         var candidate: MediaRecorder? = null
+        val pendingFile = File("$path.pending")
         try {
             File(path).parentFile?.mkdirs()
+            if (pendingFile.exists() && !pendingFile.delete()) {
+                throw IllegalStateException("Couldn't clear an incomplete recording file.")
+            }
             val manager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
             audioManager = manager
             val preferredBluetoothInput = prepareBluetoothRouting(manager)
@@ -94,17 +103,12 @@ class MonitorService : Service() {
             }
             candidate.setAudioEncodingBitRate(bitRate)
             candidate.setAudioSamplingRate(sampleRate)
-            candidate.setOutputFile(path)
-            val reduceNoise = intent.getBooleanExtra(EXTRA_NOISE_REDUCTION, true)
-            val autoLevel = intent.getBooleanExtra(EXTRA_AUTO_LEVEL, true)
-            
+            candidate.setOutputFile(pendingFile.absolutePath)
             if (preferredBluetoothInput != null) {
                 if (!candidate.setPreferredDevice(preferredBluetoothInput)) {
                     bluetoothInputSelectionNote = "Android rejected the preferred Bluetooth microphone input."
                     Log.w(TAG, bluetoothInputSelectionNote ?: "Bluetooth microphone routing warning")
-                    selectedBluetoothInput = null
                 } else {
-                    selectedBluetoothInput = preferredBluetoothInput
                     Log.i(TAG, "Requested Bluetooth microphone input: ${preferredBluetoothInput.productName}")
                 }
             }
@@ -116,18 +120,14 @@ class MonitorService : Service() {
                 }
             }
             candidate.prepare()
-            processingNote = when {
-                reduceNoise && autoLevel ->
-                    "Noise reduction and automatic voice level are not supported by Android's MediaRecorder API; this recording is saved without those effects."
-                reduceNoise ->
-                    "Noise reduction is not supported by Android's MediaRecorder API; this recording is saved without that effect."
-                autoLevel ->
-                    "Automatic voice level is not supported by Android's MediaRecorder API; this recording is saved without that effect."
-                else -> ""
-            }
             candidate.start()
             recorder = candidate
-            outputPath = path
+            outputPath = pendingFile.absolutePath
+            finalOutputPath = path
+            recordingStartedAtElapsedMs = SystemClock.elapsedRealtime()
+            recordingStatusBase = "Recording"
+            elapsedHandler.removeCallbacks(elapsedUpdateRunnable)
+            elapsedHandler.postDelayed(elapsedUpdateRunnable, 1000L)
 
             candidate.addOnRoutingChangedListener(
                 { routing -> updateRouteStatus(routing.routedDevice) },
@@ -143,8 +143,9 @@ class MonitorService : Service() {
             }
             recorder = null
             outputPath = null
-            File(path).delete()
-            releaseAudioEffects()
+            finalOutputPath = null
+            pendingFile.delete()
+            clearRecordingTimer()
             releaseBluetoothRouting()
             reportStatus("Recording failed: ${error.message ?: "unknown error"}", false)
             stopForegroundIfNeeded()
@@ -154,7 +155,6 @@ class MonitorService : Service() {
 
     private fun prepareBluetoothRouting(manager: AudioManager): AudioDeviceInfo? {
         bluetoothInputSelectionNote = null
-        selectedBluetoothInput = null
 
         if (Build.VERSION.SDK_INT >= 31 &&
             checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
@@ -229,50 +229,44 @@ class MonitorService : Service() {
                 "Recording from the phone microphone. The Bluetooth microphone is not active."
             else -> "Recording from the microphone selected by Android."
         }
-        val message = if (processingNote.isBlank()) routeMessage else "$routeMessage $processingNote"
-        reportStatus(message, true)
+        recordingStatusBase = routeMessage
+        reportRecordingStatus()
     }
 
-    private fun configureVoiceProcessing(sessionId: Int, reduceNoise: Boolean, autoLevel: Boolean): String {
-        val notes = mutableListOf<String>()
-        if (reduceNoise) {
-            try {
-                if (NoiseSuppressor.isAvailable()) {
-                    noiseSuppressor = NoiseSuppressor.create(sessionId)?.apply { enabled = true }
-                    if (noiseSuppressor == null) notes.add("Noise reduction is unavailable for this microphone.")
-                } else notes.add("This device does not support noise reduction.")
-            } catch (error: Exception) {
-                Log.w(TAG, "Could not enable noise suppression", error)
-                notes.add("Noise reduction could not be enabled.")
-            }
-        }
-        if (autoLevel) {
-            try {
-                if (AutomaticGainControl.isAvailable()) {
-                    automaticGainControl = AutomaticGainControl.create(sessionId)?.apply { enabled = true }
-                    if (automaticGainControl == null) notes.add("Automatic voice level is unavailable.")
-                } else notes.add("This device does not support automatic voice level.")
-            } catch (error: Exception) {
-                Log.w(TAG, "Could not enable automatic gain control", error)
-                notes.add("Automatic voice level could not be enabled.")
-            }
-        }
-        return notes.joinToString(" ")
+    private fun reportRecordingStatus() {
+        val elapsed = if (recordingStartedAtElapsedMs == 0L) 0L
+        else (SystemClock.elapsedRealtime() - recordingStartedAtElapsedMs).coerceAtLeast(0L)
+        val totalSeconds = elapsed / 1000L
+        val hours = totalSeconds / 3600L
+        val minutes = (totalSeconds % 3600L) / 60L
+        val seconds = totalSeconds % 60L
+        val time = if (hours > 0L) String.format("%d:%02d:%02d", hours, minutes, seconds)
+        else String.format("%02d:%02d", minutes, seconds)
+        reportStatus("$recordingStatusBase · $time", true)
     }
 
-    private fun releaseAudioEffects() {
-        try { noiseSuppressor?.release() } catch (_: Exception) {}
-        try { automaticGainControl?.release() } catch (_: Exception) {}
-        noiseSuppressor = null
-        automaticGainControl = null
-        processingNote = ""
+    private fun clearRecordingTimer() {
+        elapsedHandler.removeCallbacks(elapsedUpdateRunnable)
+        recordingStartedAtElapsedMs = 0L
+        recordingStatusBase = "Recording"
+    }
+
+    private fun cleanupOrphanedPendingFiles() {
+        File(filesDir, "recordings").listFiles()
+            ?.filter { it.isFile && it.name.endsWith(".m4a.pending", ignoreCase = true) }
+            ?.forEach { pending ->
+                if (!pending.delete()) Log.w(TAG, "Could not remove incomplete recording ${pending.name}")
+            }
     }
 
     private fun stopAndSave(reason: String? = null) {
         val active = recorder
         val path = outputPath
+        val finalPath = finalOutputPath
         recorder = null
         outputPath = null
+        finalOutputPath = null
+        clearRecordingTimer()
 
         if (active == null) {
             reportStatus("No active recording to stop.", false)
@@ -285,11 +279,13 @@ class MonitorService : Service() {
         var savedFile: File? = null
         try {
             active.stop()
-            val file = path?.let { File(it) }
-            if (file != null && file.exists() && file.length() > 0L) {
-                savedFile = file
+            val pending = path?.let { File(it) }
+            val destination = finalPath?.let { File(it) }
+            if (pending != null && pending.exists() && pending.length() > 0L &&
+                destination != null && !destination.exists() && pending.renameTo(destination)) {
+                savedFile = destination
             } else {
-                path?.let { File(it).delete() }
+                pending?.delete()
             }
         } catch (error: Exception) {
             Log.e(TAG, "Could not finalise recording", error)
@@ -300,11 +296,11 @@ class MonitorService : Service() {
             } catch (error: Exception) {
                 Log.w(TAG, "Could not release recorder", error)
             }
-            releaseAudioEffects()
             releaseBluetoothRouting()
         }
 
         val message = when {
+            savedFile != null && reason != null -> "$reason Saved as ${savedFile.name}."
             reason != null -> reason
             savedFile != null -> "Recording saved: ${savedFile.name}"
             else -> "Recording was too short or could not be saved."
@@ -327,7 +323,6 @@ class MonitorService : Service() {
             }
         }
         communicationDeviceSelected = false
-        selectedBluetoothInput = null
         previousAudioMode = null
         audioManager = null
     }
@@ -389,16 +384,22 @@ class MonitorService : Service() {
     }
 
     override fun onDestroy() {
+        clearRecordingTimer()
         val active = recorder
         val path = outputPath
+        val finalPath = finalOutputPath
         recorder = null
         outputPath = null
+        finalOutputPath = null
         if (active != null) {
             var saved = false
             try {
                 active.stop()
-                val file = path?.let { File(it) }
-                saved = file != null && file.exists() && file.length() > 0L
+                val pending = path?.let { File(it) }
+                val destination = finalPath?.let { File(it) }
+                saved = pending != null && pending.exists() && pending.length() > 0L &&
+                    destination != null && !destination.exists() && pending.renameTo(destination)
+                if (!saved) pending?.delete()
             } catch (error: Exception) {
                 Log.e(TAG, "Recording was interrupted before it could be finalised", error)
                 path?.let { File(it).delete() }
@@ -411,14 +412,13 @@ class MonitorService : Service() {
                 releaseBluetoothRouting()
             }
             reportStatus(
-                if (saved) "Recording saved after the service stopped."
+                if (saved) "Recording saved after the service stopped: ${File(finalPath!!).name}"
                 else "Recording was interrupted and could not be saved.",
                 false
             )
         } else {
             releaseBluetoothRouting()
         }
-        releaseAudioEffects()
         foregroundStarted = false
         super.onDestroy()
     }
@@ -432,8 +432,6 @@ class MonitorService : Service() {
         const val ACTION_QUERY = "com.example.babylisten.QUERY_RECORDING_STATUS"
         const val EXTRA_OUTPUT = "output_path"
         const val EXTRA_QUALITY = "recording_quality"
-        const val EXTRA_NOISE_REDUCTION = "noise_reduction"
-        const val EXTRA_AUTO_LEVEL = "automatic_voice_level"
         const val EXTRA_STATUS = "status_message"
         const val EXTRA_IS_RECORDING = "is_recording"
         const val PREFERENCES = "babylisten_state"
