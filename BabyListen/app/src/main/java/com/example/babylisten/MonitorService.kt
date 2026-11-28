@@ -44,6 +44,7 @@ class MonitorService : Service() {
     private var communicationDeviceChanged = false
     private var legacyScoRequested = false
     private var legacyScoReceiver: BroadcastReceiver? = null
+    private var bluetoothReconnectCallback: AudioDeviceCallback? = null
     private var microphoneRouteLabel = "Android has not confirmed the active microphone route yet"
     private var foregroundStarted = false
     private var finalizationRetryPosted = false
@@ -272,6 +273,7 @@ class MonitorService : Service() {
             startedAt = SystemClock.elapsedRealtime()
             stopping.set(false)
             recorder.startRecording()
+            registerBluetoothReconnectListener(manager)
             if (monitoring) {
                 try {
                     track?.play()
@@ -366,6 +368,45 @@ class MonitorService : Service() {
             restoreRouting()
             reportStatus("Recording failed: ${e.message ?: "unknown error"}", false)
             stopForegroundIfNeeded(); stopSelf()
+        }
+    }
+
+    private fun registerBluetoothReconnectListener(manager: AudioManager) {
+        if (Build.VERSION.SDK_INT < 31 || bluetoothReconnectCallback != null) return
+        val callback = object : AudioDeviceCallback() {
+            override fun onAudioDevicesAdded(addedDevices: Array<AudioDeviceInfo>) {
+                val recorder = capture ?: return
+                if (checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) return
+                val bluetoothOutput = manager.availableCommunicationDevices.firstOrNull {
+                    it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                        (Build.VERSION.SDK_INT >= 33 && it.type == AudioDeviceInfo.TYPE_BLE_HEADSET)
+                } ?: return
+                try {
+                    val current = manager.communicationDevice
+                    if (current?.id != bluetoothOutput.id) {
+                        if (!manager.setCommunicationDevice(bluetoothOutput)) {
+                            Log.w(TAG, "Android rejected the Bluetooth route after headset reconnection")
+                            return
+                        }
+                        communicationDeviceChanged = true
+                    }
+                    val bluetoothInput = manager.getDevices(AudioManager.GET_DEVICES_INPUTS).firstOrNull {
+                        it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                            (Build.VERSION.SDK_INT >= 33 && it.type == AudioDeviceInfo.TYPE_BLE_HEADSET)
+                    }
+                    if (bluetoothInput != null && !recorder.setPreferredDevice(bluetoothInput)) {
+                        Log.w(TAG, "Android rejected the Bluetooth microphone after headset reconnection")
+                    }
+                } catch (error: Exception) {
+                    Log.w(TAG, "Could not restore Bluetooth routing after headset reconnection", error)
+                }
+            }
+        }
+        try {
+            manager.registerAudioDeviceCallback(callback, handler)
+            bluetoothReconnectCallback = callback
+        } catch (error: Exception) {
+            Log.w(TAG, "Could not monitor Bluetooth headset reconnections", error)
         }
     }
 
@@ -525,6 +566,12 @@ class MonitorService : Service() {
     }
     private fun restoreRouting() {
         val manager = audioManager
+        bluetoothReconnectCallback?.let { callback ->
+            try { manager?.unregisterAudioDeviceCallback(callback) } catch (error: Exception) {
+                Log.w(TAG, "Could not unregister the Bluetooth reconnect callback", error)
+            }
+        }
+        bluetoothReconnectCallback = null
         legacyScoReceiver?.let { receiver ->
             try { unregisterReceiver(receiver) } catch (error: Exception) {
                 Log.w(TAG, "Could not unregister the legacy Bluetooth SCO receiver", error)
