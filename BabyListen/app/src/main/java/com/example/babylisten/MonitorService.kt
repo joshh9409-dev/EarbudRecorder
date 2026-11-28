@@ -87,7 +87,10 @@ class MonitorService : Service() {
                 reportStatus("Preparing recording…", true)
                 monitoring = intent.getBooleanExtra(EXTRA_LIVE_MONITOR, false)
                 monitorVolume = intent.getIntExtra(EXTRA_MONITOR_VOLUME, 65).coerceIn(0,100) / 100f
-                sampleRate = when(intent.getIntExtra(EXTRA_QUALITY,1).coerceIn(0,2)) { 0 -> 16000; 1 -> 24000; else -> 44100 }
+                val selectedSampleRate = when(intent.getIntExtra(EXTRA_QUALITY,1).coerceIn(0,2)) { 0 -> 16000; 1 -> 24000; else -> 44100 }
+                // Legacy Bluetooth SCO input on Android 10/11 is documented for 8 kHz mono.
+                // Use that rate for the whole capture session so the headset microphone can route.
+                sampleRate = if (Build.VERSION.SDK_INT < 31) 8000 else selectedSampleRate
                 noiseReductionEnabled = intent.getBooleanExtra(EXTRA_NOISE_REDUCTION, true)
                 autoLevelEnabled = intent.getBooleanExtra(EXTRA_AUTO_LEVEL, false)
                 beginCapture(path)
@@ -391,13 +394,19 @@ class MonitorService : Service() {
             }
         }
         microphoneRouteLabel = route
-        reportStatus("Recording from ${route} · Live monitoring ${if (monitoring) "on" else "off"}", true)
+        reportStatus(recordingStatus(), true)
     }
 
     private fun recordingStatus(): String {
         val seconds = ((SystemClock.elapsedRealtime() - startedAt) / 1000).coerceAtLeast(0)
         val elapsed = "${seconds / 60}:${(seconds % 60).toString().padStart(2, '0')}"
-        return "Recording · $elapsed · $microphoneRouteLabel · Live monitoring ${if (monitoring) "on" else "off"}"
+        val rateLabel = if (Build.VERSION.SDK_INT < 31) "8 kHz legacy Bluetooth-compatible mode" else when (sampleRate) {
+            16000 -> "16 kHz"
+            24000 -> "24 kHz"
+            44100 -> "44.1 kHz"
+            else -> "${sampleRate} Hz"
+        }
+        return "Recording · $elapsed · $rateLabel · $microphoneRouteLabel · Live monitoring ${if (monitoring) "on" else "off"}"
     }
 
     private fun writeWavHeader(file: File, rate: Int, dataSize: Long) {
