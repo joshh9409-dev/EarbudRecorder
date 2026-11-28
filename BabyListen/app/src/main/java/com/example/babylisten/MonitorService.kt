@@ -22,7 +22,7 @@ import kotlin.math.sqrt
 
 class MonitorService : Service() {
     private var capture: AudioRecord? = null
-    private var playback: AudioTrack? = null
+    @Volatile private var playback: AudioTrack? = null
     private var noiseSuppressor: NoiseSuppressor? = null
     private var automaticGain: AutomaticGainControl? = null
     private var worker: Thread? = null
@@ -101,8 +101,19 @@ class MonitorService : Service() {
                 } else {
                     monitoring = requested
                     monitorVolume = requestedVolume
-                    playback?.setVolume(if (monitoring) monitorVolume else 0f)
-                    reportStatus(if (monitoring) "Live monitoring enabled." else "Live monitoring off. Recording continues.", true)
+                    val volumeUpdated = try {
+                        playback?.setVolume(if (monitoring) monitorVolume else 0f)
+                        true
+                    } catch (error: Exception) {
+                        Log.w(TAG, "Could not update live monitor volume", error)
+                        false
+                    }
+                    if (volumeUpdated) {
+                        reportStatus(if (monitoring) "Live monitoring enabled." else "Live monitoring off. Recording continues.", true)
+                    } else {
+                        monitoring = false
+                        reportStatus("Live monitoring could not be updated. Recording continues.", true)
+                    }
                 }
             }
         }
@@ -154,10 +165,18 @@ class MonitorService : Service() {
             }
 
             if (noiseReductionEnabled && NoiseSuppressor.isAvailable()) {
-                noiseSuppressor = NoiseSuppressor.create(recorder.audioSessionId)?.apply { enabled = true }
+                try {
+                    noiseSuppressor = NoiseSuppressor.create(recorder.audioSessionId)?.apply { enabled = true }
+                } catch (effectError: Exception) {
+                    Log.w(TAG, "Noise reduction is unavailable; recording will continue without it", effectError)
+                }
             }
             if (autoLevelEnabled && AutomaticGainControl.isAvailable()) {
-                automaticGain = AutomaticGainControl.create(recorder.audioSessionId)?.apply { enabled = true }
+                try {
+                    automaticGain = AutomaticGainControl.create(recorder.audioSessionId)?.apply { enabled = true }
+                } catch (effectError: Exception) {
+                    Log.w(TAG, "Automatic voice level is unavailable; recording will continue without it", effectError)
+                }
             }
             var track: AudioTrack? = null
             try {
@@ -179,7 +198,15 @@ class MonitorService : Service() {
                 monitoring = false
                 Log.w(TAG, "Live monitoring was requested but no usable audio output is available")
             }
-            track?.setVolume(if (monitoring) monitorVolume else 0f)
+            try {
+                track?.setVolume(if (monitoring) monitorVolume else 0f)
+            } catch (outputError: Exception) {
+                Log.w(TAG, "Could not set live monitoring volume; recording will continue without monitoring", outputError)
+                try { track?.release() } catch (_: Exception) {}
+                track = null
+                candidateTrack = null
+                monitoring = false
+            }
             capture = recorder
             playback = track
             pendingPath = pending.absolutePath
@@ -187,7 +214,18 @@ class MonitorService : Service() {
             startedAt = SystemClock.elapsedRealtime()
             stopping.set(false)
             recorder.startRecording()
-            if (monitoring) track?.play()
+            if (monitoring) {
+                try {
+                    track?.play()
+                } catch (outputError: Exception) {
+                    Log.w(TAG, "Could not start live monitoring; recording will continue without monitoring", outputError)
+                    try { track?.release() } catch (_: Exception) {}
+                    track = null
+                    candidateTrack = null
+                    playback = null
+                    monitoring = false
+                }
+            }
             writeWavHeader(pending, sampleRate, 0)
             worker = Thread {
                 var dataBytes = 0L
@@ -211,8 +249,23 @@ class MonitorService : Service() {
                                 if (monitoring) {
                                     val activeTrack = track
                                     if (activeTrack != null) {
-                                        if (activeTrack.playState != AudioTrack.PLAYSTATE_PLAYING) activeTrack.play()
-                                        activeTrack.write(buffer, 0, count, AudioTrack.WRITE_BLOCKING)
+                                        try {
+                                            if (activeTrack.playState != AudioTrack.PLAYSTATE_PLAYING) activeTrack.play()
+                                            val written = activeTrack.write(buffer, 0, count, AudioTrack.WRITE_BLOCKING)
+                                            if (written < 0) throw IllegalStateException("Audio output failed ($written).")
+                                        } catch (monitorError: Exception) {
+                                            Log.w(TAG, "Live monitoring stopped after an audio output error; recording continues", monitorError)
+                                            monitoring = false
+                                            if (playback === activeTrack) playback = null
+                                            try { activeTrack.release() } catch (_: Exception) {}
+                                            if (!stopping.get()) {
+                                                handler.post {
+                                                    if (!stopping.get() && capture === recorder) {
+                                                        reportStatus("Live monitoring stopped because audio output failed. Recording continues.", true)
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                                 val rms = sqrt(sum / count).coerceAtLeast(1.0)
