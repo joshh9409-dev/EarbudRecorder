@@ -34,6 +34,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import java.io.File
+import java.io.RandomAccessFile
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -94,6 +95,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         preferences = getSharedPreferences("budlisten_playback_settings", MODE_PRIVATE)
+        recordingActive = getSharedPreferences(MonitorService.PREFERENCES, MODE_PRIVATE)
+            .getBoolean(MonitorService.KEY_RECORDING, false)
         window.statusBarColor = Color.rgb(8, 8, 8)
         window.navigationBarColor = Color.rgb(8, 8, 8)
         window.decorView.systemUiVisibility = 0
@@ -368,8 +371,80 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun recoverInterruptedRecordings() {
+        if (recordingActive) return
+        val directory = File(filesDir, "recordings")
+        val pendingFiles = directory.listFiles()
+            ?.filter { it.isFile && it.name.endsWith(".wav.pending", ignoreCase = true) }
+            .orEmpty()
+        var recoveredCount = 0
+
+        pendingFiles.forEach { pending ->
+            try {
+                val validWav = RandomAccessFile(pending, "rw").use { file ->
+                    if (file.length() <= 44L) return@use false
+                    val header = ByteArray(44)
+                    file.seek(0)
+                    file.readFully(header)
+                    fun ascii(offset: Int, length: Int) = String(header, offset, length, Charsets.US_ASCII)
+                    fun unsignedShort(offset: Int): Int =
+                        (header[offset].toInt() and 0xff) or ((header[offset + 1].toInt() and 0xff) shl 8)
+                    fun unsignedInt(offset: Int): Long =
+                        (header[offset].toLong() and 0xffL) or
+                        ((header[offset + 1].toLong() and 0xffL) shl 8) or
+                        ((header[offset + 2].toLong() and 0xffL) shl 16) or
+                        ((header[offset + 3].toLong() and 0xffL) shl 24)
+
+                    val supportedHeader = ascii(0, 4) == "RIFF" && ascii(8, 4) == "WAVE" &&
+                        ascii(12, 4) == "fmt " && ascii(36, 4) == "data" &&
+                        unsignedInt(16) == 16L && unsignedShort(20) == 1 &&
+                        unsignedShort(22) == 1 && unsignedShort(34) == 16 &&
+                        unsignedInt(24) in listOf(16000L, 24000L, 44100L)
+                    if (!supportedHeader) return@use false
+
+                    val maxDataBytes = 0xFFFF_FFFFL - 36L
+                    val dataBytes = (minOf(file.length() - 44L, maxDataBytes) / 2L) * 2L
+                    if (dataBytes <= 0L) return@use false
+                    file.setLength(44L + dataBytes)
+                    file.seek(4)
+                    writeLittleEndianInt(file, (36L + dataBytes).toInt())
+                    file.seek(40)
+                    writeLittleEndianInt(file, dataBytes.toInt())
+                    file.fd.sync()
+                    true
+                }
+                if (!validWav) {
+                    pending.delete()
+                    return@forEach
+                }
+
+                val originalName = pending.name.removeSuffix(".pending")
+                var destination = File(directory, originalName)
+                var suffix = 1
+                while (destination.exists()) {
+                    destination = File(directory, originalName.removeSuffix(".wav") + "_recovered_" + suffix + ".wav")
+                    suffix++
+                }
+                if (pending.renameTo(destination)) recoveredCount++
+            } catch (_: Exception) {
+                // Keep an unreadable pending file for another recovery attempt.
+            }
+        }
+
+        if (recoveredCount > 0) {
+            Toast.makeText(this, "Recovered " + recoveredCount + " interrupted recording(s).", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun writeLittleEndianInt(file: RandomAccessFile, value: Int) {
+        file.write(value and 0xff)
+        file.write((value ushr 8) and 0xff)
+        file.write((value ushr 16) and 0xff)
+        file.write((value ushr 24) and 0xff)
+    }
     private fun refreshRecordings() {
         if (!::recordings.isInitialized) return
+        recoverInterruptedRecordings()
         recordings.removeAllViews()
         val files = File(filesDir, "recordings").listFiles()
             ?.filter { it.isFile && (it.extension.equals("m4a", ignoreCase = true) || it.extension.equals("wav", ignoreCase = true)) }
