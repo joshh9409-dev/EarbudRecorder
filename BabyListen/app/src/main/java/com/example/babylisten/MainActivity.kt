@@ -36,6 +36,7 @@ class MainActivity : ComponentActivity() {
     private var player: MediaPlayer? = null
     private var loudnessEnhancer: LoudnessEnhancer? = null
     private var playingFile: File? = null
+    private var playerPrepared = false
     private var receiverRegistered = false
     private lateinit var preferences: SharedPreferences
 
