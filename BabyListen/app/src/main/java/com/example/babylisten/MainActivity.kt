@@ -107,6 +107,7 @@ class MainActivity : ComponentActivity() {
             registerReceiver(statusReceiver, filter)
         }
         receiverRegistered = true
+        startService(Intent(this, MonitorService::class.java).setAction(MonitorService.ACTION_QUERY))
         status.text = getSharedPreferences(MonitorService.PREFERENCES, MODE_PRIVATE)
             .getString(MonitorService.KEY_STATUS, status.text.toString())
             ?: status.text.toString()
