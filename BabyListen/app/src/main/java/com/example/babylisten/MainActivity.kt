@@ -302,11 +302,7 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         val filter = IntentFilter().apply { addAction(MonitorService.ACTION_STATUS); addAction(MonitorService.ACTION_LEVEL) }
-        if (Build.VERSION.SDK_INT >= 33) registerReceiver(statusReceiver, filter, RECEIVER_NOT_EXPORTED)
-        else {
-            @Suppress("DEPRECATION")
-            registerReceiver(statusReceiver, filter)
-        }
+        ContextCompat.registerReceiver(this, statusReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
         receiverRegistered = true
         recordingActive = getSharedPreferences(MonitorService.PREFERENCES, MODE_PRIVATE)
             .getBoolean(MonitorService.KEY_RECORDING, false)
