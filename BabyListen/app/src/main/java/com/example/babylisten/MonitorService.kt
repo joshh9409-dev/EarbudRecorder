@@ -262,7 +262,7 @@ class MonitorService : Service() {
             manager.createNotificationChannel(
                 NotificationChannel(
                     CHANNEL_ID,
-                    "BabyListen recording",
+                    "BudListen recording",
                     NotificationManager.IMPORTANCE_LOW
                 )
             )
@@ -278,7 +278,7 @@ class MonitorService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         return Notification.Builder(this, CHANNEL_ID)
-            .setContentTitle("BabyListen")
+            .setContentTitle("BudListen")
             .setContentText(message)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setOngoing(true)
@@ -333,8 +333,8 @@ class MonitorService : Service() {
         const val PREFERENCES = "babylisten_state"
         const val KEY_STATUS = "status"
         const val KEY_RECORDING = "recording"
-        private const val TAG = "BabyListen"
-        private const val CHANNEL_ID = "babylisten_recording"
+        private const val TAG = "BudListen"
+        private const val CHANNEL_ID = "budlisten_recording"
         private const val NOTIFICATION_ID = 7
         private const val STOP_REQUEST_CODE = 8
     }
