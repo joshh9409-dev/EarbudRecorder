@@ -189,7 +189,7 @@ class MainActivity : ComponentActivity() {
         }
         liveVolume = volume
         val settingsNote = TextView(this).apply {
-            text = "Quality and voice processing apply when the next recording starts. Live monitoring can be changed during a recording."
+            text = "BabyListen records at 8 kHz on Android 10/11 for legacy Bluetooth SCO compatibility. Android 12+ uses the selected quality. Voice processing applies when the next recording starts; live monitoring can be changed during a recording."
             textSize = 12f
             setTextColor(Color.LTGRAY)
         }
