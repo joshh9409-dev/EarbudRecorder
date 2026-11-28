@@ -377,17 +377,13 @@ class MonitorService : Service() {
 
         val activeWorker = worker
         if (activeWorker != null && activeWorker.isAlive) {
-            try { activeWorker.join(1800) } catch (_: InterruptedException) {
-                Thread.currentThread().interrupt()
+            // Poll asynchronously so a slow disk write never blocks the main looper.
+            if (!finalizationRetryPosted) {
+                finalizationRetryPosted = true
+                reportStatus("Finishing recording…", true)
+                handler.postDelayed(finalizationRetry, 50)
             }
-            if (activeWorker.isAlive) {
-                if (!finalizationRetryPosted) {
-                    finalizationRetryPosted = true
-                    reportStatus("Finishing recording…", true)
-                    handler.postDelayed(finalizationRetry, 250)
-                }
-                return
-            }
+            return
         }
 
         handler.removeCallbacks(finalizationRetry)
