@@ -4,11 +4,18 @@ import android.Manifest
 import android.content.BroadcastReceiver
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.SharedPreferences
 import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
 import android.media.audiofx.LoudnessEnhancer
 import android.os.Build
 import android.os.Bundle
+import android.view.Gravity
+import android.view.View
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -28,18 +35,15 @@ class MainActivity : ComponentActivity() {
     private lateinit var recordings: LinearLayout
     private var player: MediaPlayer? = null
     private var loudnessEnhancer: LoudnessEnhancer? = null
-    private var playbackBoostMb = 3000
-    private lateinit var volumeLabel: TextView
     private var playingFile: File? = null
     private var receiverRegistered = false
+    private lateinit var preferences: SharedPreferences
 
     private val statusReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: android.content.Context?, intent: Intent?) {
             if (intent?.action != MonitorService.ACTION_STATUS) return
             status.text = intent.getStringExtra(MonitorService.EXTRA_STATUS) ?: "Ready."
-            if (!intent.getBooleanExtra(MonitorService.EXTRA_IS_RECORDING, false)) {
-                refreshRecordings()
-            }
+            if (!intent.getBooleanExtra(MonitorService.EXTRA_IS_RECORDING, false)) refreshRecordings()
         }
     }
 
@@ -52,65 +56,66 @@ class MainActivity : ComponentActivity() {
                 status.text = "Recording started without Bluetooth access. Android may use the phone microphone."
             }
             if (Build.VERSION.SDK_INT >= 33 && result[Manifest.permission.POST_NOTIFICATIONS] == false) {
-                status.text = "Starting recording. Notifications are disabled, so the recording notification may be hidden."
+                status.text = "Starting recording. Notifications are disabled."
             }
-        } else {
-            status.text = "Microphone permission is required to record."
-        }
+        } else status.text = "Microphone permission is required to record."
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        preferences = getSharedPreferences("budlisten_playback_settings", MODE_PRIVATE)
+        window.statusBarColor = Color.rgb(8, 8, 8)
+        window.navigationBarColor = Color.rgb(8, 8, 8)
+        window.decorView.systemUiVisibility = 0
+
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(32, 48, 32, 24)
+            setPadding(dp(18), dp(22), dp(18), dp(16))
+            setBackgroundColor(Color.rgb(8, 8, 8))
+        }
+        val brand = TextView(this).apply {
+            text = "BUDLISTEN"
+            textSize = 27f
+            setTextColor(GOLD)
+            typeface = Typeface.create("sans-serif-black", Typeface.BOLD)
+            letterSpacing = 0.08f
+            gravity = Gravity.CENTER_VERTICAL
         }
         status = TextView(this).apply {
-            textSize = 18f
-            text = "BudListen\nRecord with your connected earbuds, then play saved recordings through your earbuds."
+            textSize = 14f
+            setTextColor(Color.LTGRAY)
+            typeface = Typeface.DEFAULT_BOLD
+            text = "Ready. Connect your earbuds before recording."
+            setPadding(0, dp(10), 0, dp(14))
         }
-        val start = Button(this).apply { text = "START RECORDING" }
-        val stop = Button(this).apply { text = "STOP AND SAVE" }
-        val stopPlayback = Button(this).apply { text = "STOP PLAYBACK" }
-        volumeLabel = TextView(this).apply { text = "Playback boost: 3 dB"; textSize = 16f }
-        val volumeBoost = SeekBar(this).apply {
-            max = 6000
-            progress = playbackBoostMb
-            contentDescription = "Playback volume boost"
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                    playbackBoostMb = progress
-                    volumeLabel.text = "Playback boost: ${progress / 1000f} dB"
-                    applyPlaybackBoost()
-                }
-                override fun onStartTrackingTouch(seekBar: SeekBar?) {}
-                override fun onStopTrackingTouch(seekBar: SeekBar?) {}
-            })
-        }
+        val start = makeButton("START RECORDING", RED)
+        val stop = makeButton("STOP AND SAVE", GOLD)
         val heading = TextView(this).apply {
-            text = "\nSAVED RECORDINGS"
-            textSize = 18f
+            text = "SAVED RECORDINGS"
+            textSize = 19f
+            setTextColor(GOLD)
+            typeface = Typeface.create("sans-serif-black", Typeface.BOLD)
+            setPadding(0, dp(22), 0, dp(12))
         }
-        recordings = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        recordings = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, 0, 0, dp(12))
+            setBackgroundColor(Color.rgb(8, 8, 8))
+        }
         val scrollView = ScrollView(this).apply {
+            isFillViewport = true
             addView(recordings)
+            setBackgroundColor(Color.rgb(8, 8, 8))
         }
 
+        layout.addView(brand)
         layout.addView(status)
-        layout.addView(start)
-        layout.addView(stop)
-        layout.addView(stopPlayback)
-        layout.addView(volumeLabel)
-        layout.addView(volumeBoost)
+        layout.addView(start, matchWidth())
+        layout.addView(stop, matchWidth())
         layout.addView(heading)
-        layout.addView(
-            scrollView,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                0,
-                1f
-            )
-        )
+        layout.addView(scrollView, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
+        ))
         setContentView(layout)
 
         start.setOnClickListener { requestAndStart() }
@@ -118,24 +123,21 @@ class MainActivity : ComponentActivity() {
             startService(Intent(this, MonitorService::class.java).setAction(MonitorService.ACTION_STOP))
             status.text = "Stopping and saving recording…"
         }
-        stopPlayback.setOnClickListener { stopPlayback() }
         refreshRecordings()
     }
 
     override fun onStart() {
         super.onStart()
         val filter = IntentFilter(MonitorService.ACTION_STATUS)
-        if (Build.VERSION.SDK_INT >= 33) {
-            registerReceiver(statusReceiver, filter, RECEIVER_NOT_EXPORTED)
-        } else {
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(statusReceiver, filter, RECEIVER_NOT_EXPORTED)
+        else {
             @Suppress("DEPRECATION")
             registerReceiver(statusReceiver, filter)
         }
         receiverRegistered = true
         startService(Intent(this, MonitorService::class.java).setAction(MonitorService.ACTION_QUERY))
         status.text = getSharedPreferences(MonitorService.PREFERENCES, MODE_PRIVATE)
-            .getString(MonitorService.KEY_STATUS, status.text.toString())
-            ?: status.text.toString()
+            .getString(MonitorService.KEY_STATUS, status.text.toString()) ?: status.text.toString()
         refreshRecordings()
     }
 
@@ -180,67 +182,139 @@ class MainActivity : ComponentActivity() {
     private fun refreshRecordings() {
         if (!::recordings.isInitialized) return
         recordings.removeAllViews()
-        val dir = File(filesDir, "recordings")
-        val files = dir.listFiles()
+        val files = File(filesDir, "recordings").listFiles()
             ?.filter { it.isFile && it.extension.equals("m4a", ignoreCase = true) }
-            ?.sortedByDescending { it.lastModified() }
-            .orEmpty()
+            ?.sortedByDescending { it.lastModified() }.orEmpty()
 
         if (files.isEmpty()) {
-            recordings.addView(TextView(this).apply { text = "No recordings saved yet." })
+            recordings.addView(TextView(this).apply {
+                text = "No recordings saved yet."
+                setTextColor(Color.LTGRAY)
+                textSize = 15f
+                setPadding(0, dp(12), 0, dp(12))
+            })
             return
         }
 
         files.forEach { file ->
-            val row = LinearLayout(this).apply {
+            val card = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
-                setPadding(0, 12, 0, 12)
+                setPadding(dp(14), dp(13), dp(14), dp(12))
+                background = rounded(BG_CARD, GOLD, 1)
             }
-            row.addView(TextView(this).apply {
-                text = file.name
-                textSize = 15f
-            })
-            val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            actions.addView(Button(this@MainActivity).apply {
-                text = "PLAY"
-                setOnClickListener { play(file) }
-            })
-            actions.addView(Button(this@MainActivity).apply {
-                text = "DELETE"
-                setOnClickListener {
-                    if (playingFile?.absolutePath == file.absolutePath) stopPlayback()
-                    if (file.delete()) {
-                        refreshRecordings()
-                    } else {
-                        Toast.makeText(this@MainActivity, "Couldn't delete that recording.", Toast.LENGTH_SHORT).show()
+            val name = TextView(this).apply {
+                text = file.nameWithoutExtension
+                textSize = 14f
+                setTextColor(Color.WHITE)
+                typeface = Typeface.create("sans-serif", Typeface.BOLD)
+            }
+            val duration = TextView(this).apply {
+                text = "Length: ${formatDuration(getDuration(file))}"
+                textSize = 13f
+                setTextColor(GOLD)
+                typeface = Typeface.DEFAULT_BOLD
+                setPadding(0, dp(5), 0, dp(10))
+            }
+            val actions = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            val playPause = makeButton(if (playingFile?.absolutePath == file.absolutePath && player?.isPlaying == true) "PAUSE" else "PLAY", RED)
+            val delete = makeButton("DELETE", DARK_GOLD)
+            actions.addView(playPause, LinearLayout.LayoutParams(0, dp(44), 1f).apply { marginEnd = dp(8) })
+            actions.addView(delete, LinearLayout.LayoutParams(0, dp(44), 1f))
+            val settingLabel = TextView(this).apply {
+                text = "PLAYBACK ENHANCEMENT"
+                textSize = 12f
+                setTextColor(GOLD)
+                typeface = Typeface.create("sans-serif-black", Typeface.BOLD)
+                setPadding(0, dp(12), 0, 0)
+            }
+            val boost = preferences.getInt(boostKey(file), 0).coerceIn(0, MAX_BOOST_MB)
+            val boostValue = TextView(this).apply {
+                text = "Volume boost: +${boost / 1000f} dB (maximum +3 dB)"
+                textSize = 13f
+                setTextColor(Color.WHITE)
+                typeface = Typeface.DEFAULT_BOLD
+            }
+            val slider = SeekBar(this).apply {
+                max = MAX_BOOST_MB
+                progress = boost
+                progressTintList = android.content.res.ColorStateList.valueOf(GOLD)
+                thumbTintList = android.content.res.ColorStateList.valueOf(RED)
+                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                        val safe = progress.coerceIn(0, MAX_BOOST_MB)
+                        boostValue.text = "Volume boost: +${safe / 1000f} dB (maximum +3 dB)"
+                        if (fromUser) {
+                            preferences.edit().putInt(boostKey(file), safe).apply()
+                            if (playingFile?.absolutePath == file.absolutePath) applyPlaybackBoost(safe)
+                        }
                     }
+                    override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+                    override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+                })
+            }
+            playPause.setOnClickListener {
+                if (playingFile?.absolutePath == file.absolutePath && player != null) {
+                    togglePause(playPause)
+                } else {
+                    play(file)
                 }
-            })
-            row.addView(actions)
-            recordings.addView(row)
+            }
+            delete.setOnClickListener {
+                if (playingFile?.absolutePath == file.absolutePath) stopCurrentPlayback()
+                preferences.edit().remove(boostKey(file)).apply()
+                if (file.delete()) refreshRecordings()
+                else Toast.makeText(this@MainActivity, "Couldn't delete that recording.", Toast.LENGTH_SHORT).show()
+            }
+            card.addView(name)
+            card.addView(duration)
+            card.addView(actions)
+            card.addView(settingLabel)
+            card.addView(boostValue)
+            card.addView(slider)
+            val params = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(12) }
+            recordings.addView(card, params)
         }
     }
 
+    private fun getDuration(file: File): Long {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(file.absolutePath)
+            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+        } catch (_: Exception) {
+            0L
+        } finally {
+            try { retriever.release() } catch (_: Exception) {}
+        }
+    }
+
+    private fun formatDuration(milliseconds: Long): String {
+        val totalSeconds = (milliseconds / 1000L).coerceAtLeast(0L)
+        val hours = totalSeconds / 3600
+        val minutes = (totalSeconds % 3600) / 60
+        val seconds = totalSeconds % 60
+        return if (hours > 0) String.format(Locale.UK, "%d:%02d:%02d", hours, minutes, seconds)
+        else String.format(Locale.UK, "%02d:%02d", minutes, seconds)
+    }
+
+    private fun boostKey(file: File) = "boost_${file.name}"
+
     private fun play(file: File) {
-        stopPlayback()
+        stopCurrentPlayback()
         val candidate = MediaPlayer()
         player = candidate
         playingFile = file
-
         candidate.setOnPreparedListener {
             if (player === it) {
-                try {
-                    loudnessEnhancer?.release()
-                    loudnessEnhancer = LoudnessEnhancer(it.audioSessionId).apply {
-                        setTargetGain(playbackBoostMb)
-                        enabled = true
-                    }
-                } catch (_: Exception) {
-                    loudnessEnhancer = null
-                    status.text = "Playing without extra volume boost."
-                }
+                applyPlaybackBoost(preferences.getInt(boostKey(file), 0).coerceIn(0, MAX_BOOST_MB))
                 it.start()
                 status.text = "Playing ${file.name}"
+                refreshRecordings()
             }
         }
         candidate.setOnCompletionListener {
@@ -250,6 +324,7 @@ class MainActivity : ComponentActivity() {
                 releasePlaybackBoost()
                 it.release()
                 status.text = "Playback finished."
+                refreshRecordings()
             }
         }
         candidate.setOnErrorListener { mediaPlayer, what, extra ->
@@ -260,13 +335,14 @@ class MainActivity : ComponentActivity() {
             releasePlaybackBoost()
             mediaPlayer.release()
             status.text = "Playback failed (error $what, $extra)."
+            refreshRecordings()
             true
         }
-
         try {
             candidate.setDataSource(file.absolutePath)
             candidate.prepareAsync()
             status.text = "Preparing playback…"
+            refreshRecordings()
         } catch (error: Exception) {
             if (player === candidate) {
                 player = null
@@ -277,40 +353,84 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun applyPlaybackBoost() {
+    private fun togglePause(button: Button? = null) {
+        val active = player ?: return
         try {
-            loudnessEnhancer?.setTargetGain(playbackBoostMb)
+            if (active.isPlaying) {
+                active.pause()
+                status.text = "Playback paused."
+            } else {
+                active.start()
+                status.text = "Playback resumed."
+            }
         } catch (_: Exception) {
-            status.text = "Playback boost is unavailable on this device."
+            status.text = "Playback control is not available yet."
+        }
+        refreshRecordings()
+    }
+
+    private fun applyPlaybackBoost(millibels: Int) {
+        val safeGain = millibels.coerceIn(0, MAX_BOOST_MB)
+        try {
+            if (loudnessEnhancer == null && player != null) {
+                loudnessEnhancer = LoudnessEnhancer(player!!.audioSessionId)
+            }
+            loudnessEnhancer?.setTargetGain(safeGain)
+            loudnessEnhancer?.enabled = true
+        } catch (_: Exception) {
+            status.text = "Playback enhancement is unavailable on this device."
         }
     }
 
     private fun releasePlaybackBoost() {
-        try {
-            loudnessEnhancer?.release()
-        } catch (_: Exception) {
-            // The audio effect may already have been released.
-        }
+        try { loudnessEnhancer?.release() } catch (_: Exception) {}
         loudnessEnhancer = null
     }
 
-    private fun stopPlayback() {
+    private fun stopCurrentPlayback() {
         val active = player
         player = null
         playingFile = null
         releasePlaybackBoost()
         if (active != null) {
-            try {
-                if (active.isPlaying) active.stop()
-            } catch (_: Exception) {
-                // The player may still be preparing or may already have stopped.
-            }
-            active.release()
+            try { if (active.isPlaying) active.stop() } catch (_: Exception) {}
+            try { active.release() } catch (_: Exception) {}
         }
     }
 
+    private fun makeButton(label: String, fill: Int): Button = Button(this).apply {
+        text = label
+        isAllCaps = false
+        textSize = 14f
+        setTextColor(if (fill == GOLD || fill == DARK_GOLD) Color.BLACK else Color.WHITE)
+        typeface = Typeface.create("sans-serif-black", Typeface.BOLD)
+        background = rounded(fill, fill, 0)
+        minHeight = dp(46)
+        stateListAnimator = null
+    }
+
+    private fun rounded(fill: Int, stroke: Int, strokeWidth: Int) = GradientDrawable().apply {
+        setColor(fill)
+        cornerRadius = dp(9).toFloat()
+        if (strokeWidth > 0) setStroke(dp(strokeWidth), stroke)
+    }
+
+    private fun matchWidth() = LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.MATCH_PARENT, dp(50)
+    ).apply { bottomMargin = dp(9) }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
     override fun onDestroy() {
-        stopPlayback()
+        stopCurrentPlayback()
         super.onDestroy()
+    }
+
+    companion object {
+        private const val MAX_BOOST_MB = 3000
+        private const val RED = 0xFFB51224.toInt()
+        private const val GOLD = 0xFFD6AE45.toInt()
+        private const val DARK_GOLD = 0xFFC49A32.toInt()
+        private const val BG_CARD = 0xFF171717.toInt()
     }
 }
