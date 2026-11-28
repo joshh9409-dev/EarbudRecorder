@@ -25,6 +25,8 @@ class MonitorService : Service() {
     private var audioManager: AudioManager? = null
     private var previousAudioMode: Int? = null
     private var communicationDeviceSelected = false
+    private var selectedBluetoothInput: AudioDeviceInfo? = null
+    private var bluetoothInputSelectionNote: String? = null
     private var foregroundStarted = false
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -68,7 +70,7 @@ class MonitorService : Service() {
             File(path).parentFile?.mkdirs()
             val manager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
             audioManager = manager
-            prepareBluetoothRouting(manager)
+            val preferredBluetoothInput = prepareBluetoothRouting(manager)
 
             candidate = if (Build.VERSION.SDK_INT >= 31) MediaRecorder(this) else MediaRecorder()
             candidate.setAudioSource(MediaRecorder.AudioSource.MIC)
@@ -78,14 +80,15 @@ class MonitorService : Service() {
             candidate.setAudioSamplingRate(44100)
             candidate.setOutputFile(path)
 
-            val hasBluetoothPermission = Build.VERSION.SDK_INT < 31 ||
-                checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
-            val bluetoothInput = if (hasBluetoothPermission) {
-                manager.getDevices(AudioManager.GET_DEVICES_INPUTS)
-                    .firstOrNull { isBluetoothAudioDevice(it) }
-            } else null
-            if (bluetoothInput != null && !candidate.setPreferredDevice(bluetoothInput)) {
-                Log.w(TAG, "Android rejected the preferred Bluetooth input device")
+            if (preferredBluetoothInput != null) {
+                if (!candidate.setPreferredDevice(preferredBluetoothInput)) {
+                    bluetoothInputSelectionNote = "Android rejected the preferred Bluetooth microphone input."
+                    Log.w(TAG, bluetoothInputSelectionNote)
+                    selectedBluetoothInput = null
+                } else {
+                    selectedBluetoothInput = preferredBluetoothInput
+                    Log.i(TAG, "Requested Bluetooth microphone input: ${preferredBluetoothInput.productName}")
+                }
             }
 
             candidate.setOnErrorListener { _, what, extra ->
@@ -121,12 +124,17 @@ class MonitorService : Service() {
         }
     }
 
-    private fun prepareBluetoothRouting(manager: AudioManager) {
+    private fun prepareBluetoothRouting(manager: AudioManager): AudioDeviceInfo? {
+        bluetoothInputSelectionNote = null
+        selectedBluetoothInput = null
+
         if (Build.VERSION.SDK_INT >= 31 &&
             checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
-            Log.w(TAG, "Bluetooth permission not granted; recording will use Android default microphone")
-            return
+            bluetoothInputSelectionNote = "Bluetooth permission is missing; Android will use its default microphone."
+            Log.w(TAG, bluetoothInputSelectionNote)
+            return null
         }
+
         previousAudioMode = manager.mode
         if (Build.VERSION.SDK_INT >= 31) {
             val communicationDevice = manager.availableCommunicationDevices
@@ -136,13 +144,38 @@ class MonitorService : Service() {
                 communicationDeviceSelected = manager.setCommunicationDevice(communicationDevice)
                 if (communicationDeviceSelected) {
                     Log.i(TAG, "Requested Bluetooth communication route: ${communicationDevice.productName}")
-                    return
+                } else {
+                    Log.w(TAG, "Android rejected the Bluetooth communication route")
+                    previousAudioMode?.let { manager.mode = it }
+                    previousAudioMode = null
                 }
-                Log.w(TAG, "Android rejected the Bluetooth communication route")
-                previousAudioMode?.let { manager.mode = it }
-                previousAudioMode = null
             }
         }
+
+        val bluetoothInputs = manager.getDevices(AudioManager.GET_DEVICES_INPUTS)
+            .filter { isBluetoothAudioDevice(it) }
+        if (bluetoothInputs.isEmpty()) {
+            bluetoothInputSelectionNote = "Android has not exposed a Bluetooth microphone input; the phone microphone may be used."
+            return null
+        }
+
+        val explicitlyRight = bluetoothInputs.firstOrNull { isRightEarbud(it) }
+        if (explicitlyRight != null) return explicitlyRight
+
+        if (bluetoothInputs.size == 1) {
+            bluetoothInputSelectionNote =
+                "One Bluetooth microphone is available, but Android does not identify it as the right earbud."
+            return bluetoothInputs.first()
+        }
+
+        bluetoothInputSelectionNote =
+            "Android exposes multiple Bluetooth microphone inputs but does not label one as the right earbud. No side was guessed."
+        Log.w(TAG, bluetoothInputSelectionNote)
+        return null
+    }
+
+    private fun isRightEarbud(device: AudioDeviceInfo): Boolean {
+        return device.productName?.toString()?.contains("right", ignoreCase = true) == true
     }
 
     private fun isBluetoothAudioDevice(device: AudioDeviceInfo): Boolean {
@@ -154,13 +187,16 @@ class MonitorService : Service() {
         val message = when {
             device != null && isBluetoothAudioDevice(device) -> {
                 val name = device.productName?.toString()?.takeIf { it.isNotBlank() }
-                if (name == null) "Recording from Bluetooth microphone."
-                else "Recording from Bluetooth microphone ($name)."
+                when {
+                    isRightEarbud(device) -> "Recording from the right-earbud microphone${name?.let { " ($it)" } ?: ""}."
+                    name != null -> "Recording from Bluetooth microphone ($name). Android does not identify this as the right earbud."
+                    else -> "Recording from Bluetooth microphone. Android does not identify its left/right side."
+                }
             }
             device == null && communicationDeviceSelected ->
-                "Recording started. Android has not confirmed the Bluetooth microphone route yet."
+                bluetoothInputSelectionNote ?: "Recording started. Android has not confirmed the Bluetooth microphone route yet."
             device == null ->
-                "Recording started. Android has not reported the active microphone route."
+                bluetoothInputSelectionNote ?: "Recording started. Android has not reported the active microphone route."
             device.type == AudioDeviceInfo.TYPE_BUILTIN_MIC ->
                 "Recording from the phone microphone. The Bluetooth microphone is not active."
             else -> "Recording from the microphone selected by Android."
@@ -226,6 +262,7 @@ class MonitorService : Service() {
             }
         }
         communicationDeviceSelected = false
+        selectedBluetoothInput = null
         previousAudioMode = null
         audioManager = null
     }
