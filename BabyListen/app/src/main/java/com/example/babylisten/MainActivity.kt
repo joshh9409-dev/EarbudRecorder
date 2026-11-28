@@ -395,20 +395,36 @@ class MainActivity : ComponentActivity() {
                         ((header[offset + 2].toLong() and 0xffL) shl 16) or
                         ((header[offset + 3].toLong() and 0xffL) shl 24)
 
+                    val sampleRate = unsignedInt(24)
                     val supportedHeader = ascii(0, 4) == "RIFF" && ascii(8, 4) == "WAVE" &&
                         ascii(12, 4) == "fmt " && ascii(36, 4) == "data" &&
                         unsignedInt(16) == 16L && unsignedShort(20) == 1 &&
                         unsignedShort(22) == 1 && unsignedShort(34) == 16 &&
-                        unsignedInt(24) in listOf(16000L, 24000L, 44100L)
+                        sampleRate in listOf(16000L, 24000L, 44100L)
                     if (!supportedHeader) return@use false
 
                     val maxDataBytes = 0xFFFF_FFFFL - 36L
                     val dataBytes = (minOf(file.length() - 44L, maxDataBytes) / 2L) * 2L
                     if (dataBytes <= 0L) return@use false
                     file.setLength(44L + dataBytes)
-                    file.seek(4)
+
+                    // Rebuild the complete canonical PCM header, not just the size fields.
+                    // This repairs byte-rate and block-align fields if the process stopped
+                    // while the original header was being written.
+                    val rate = sampleRate.toInt()
+                    file.seek(0)
+                    file.writeBytes("RIFF")
                     writeLittleEndianInt(file, (36L + dataBytes).toInt())
-                    file.seek(40)
+                    file.writeBytes("WAVE")
+                    file.writeBytes("fmt ")
+                    writeLittleEndianInt(file, 16)
+                    writeLittleEndianShort(file, 1)
+                    writeLittleEndianShort(file, 1)
+                    writeLittleEndianInt(file, rate)
+                    writeLittleEndianInt(file, rate * 2)
+                    writeLittleEndianShort(file, 2)
+                    writeLittleEndianShort(file, 16)
+                    file.writeBytes("data")
                     writeLittleEndianInt(file, dataBytes.toInt())
                     file.fd.sync()
                     true
@@ -441,6 +457,11 @@ class MainActivity : ComponentActivity() {
         file.write((value ushr 8) and 0xff)
         file.write((value ushr 16) and 0xff)
         file.write((value ushr 24) and 0xff)
+    }
+
+    private fun writeLittleEndianShort(file: RandomAccessFile, value: Int) {
+        file.write(value and 0xff)
+        file.write((value ushr 8) and 0xff)
     }
     private fun refreshRecordings() {
         if (!::recordings.isInitialized) return
