@@ -67,7 +67,7 @@ class MainActivity : ComponentActivity() {
         }
         status = TextView(this).apply {
             textSize = 18f
-            text = "BabyListen\nRecord with your connected earbuds, then play saved recordings through your earbuds."
+            text = "BudListen\nRecord with your connected earbuds, then play saved recordings through your earbuds."
         }
         val start = Button(this).apply { text = "START RECORDING" }
         val stop = Button(this).apply { text = "STOP AND SAVE" }
@@ -165,7 +165,7 @@ class MainActivity : ComponentActivity() {
     private fun startRecording() {
         val dir = File(filesDir, "recordings").apply { mkdirs() }
         val stamp = SimpleDateFormat("yyyy-MM-dd_HH-mm-ss-SSS", Locale.UK).format(Date())
-        val file = File(dir, "BabyListen_$stamp.m4a")
+        val file = File(dir, "BudListen_$stamp.m4a")
         val intent = Intent(this, MonitorService::class.java)
             .setAction(MonitorService.ACTION_START)
             .putExtra(MonitorService.EXTRA_OUTPUT, file.absolutePath)
