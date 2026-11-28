@@ -54,6 +54,7 @@ class MainActivity : ComponentActivity() {
         override fun run() { updatePlaybackProgress() }
     }
     private var receiverRegistered = false
+    private var recordingActive = false
     private lateinit var preferences: SharedPreferences
     private var liveMonitorToggle: CheckBox? = null
     private var liveVolume: SeekBar? = null
@@ -70,8 +71,9 @@ class MainActivity : ComponentActivity() {
                 return
             }
             if (intent?.action != MonitorService.ACTION_STATUS) return
+            recordingActive = intent.getBooleanExtra(MonitorService.EXTRA_IS_RECORDING, false)
             status.text = intent.getStringExtra(MonitorService.EXTRA_STATUS) ?: "Ready."
-            if (!intent.getBooleanExtra(MonitorService.EXTRA_IS_RECORDING, false)) refreshRecordings()
+            if (!recordingActive) refreshRecordings()
         }
     }
 
@@ -136,7 +138,10 @@ class MainActivity : ComponentActivity() {
             text = "Listen to the microphone live through connected audio output"
             setTextColor(Color.WHITE)
             isChecked = preferences.getBoolean(KEY_LIVE_MONITOR, false)
-            setOnCheckedChangeListener { _, checked -> preferences.edit().putBoolean(KEY_LIVE_MONITOR, checked).apply() }
+            setOnCheckedChangeListener { _, checked ->
+                preferences.edit().putBoolean(KEY_LIVE_MONITOR, checked).apply()
+                sendLiveMonitoringSettings(checked, liveVolume?.progress ?: 65)
+            }
         }
         liveMonitorToggle = monitorToggle
         val noiseReduction = CheckBox(this).apply {
@@ -158,14 +163,19 @@ class MainActivity : ComponentActivity() {
             progressTintList = android.content.res.ColorStateList.valueOf(GOLD)
             thumbTintList = android.content.res.ColorStateList.valueOf(RED)
             setOnSeekBarChangeListener(object: SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(s:SeekBar?, value:Int, fromUser:Boolean) { if(fromUser) preferences.edit().putInt(KEY_MONITOR_VOLUME,value).apply() }
+                override fun onProgressChanged(s:SeekBar?, value:Int, fromUser:Boolean) {
+                    if (fromUser) {
+                        preferences.edit().putInt(KEY_MONITOR_VOLUME, value).apply()
+                        sendLiveMonitoringSettings(liveMonitorToggle?.isChecked == true, value)
+                    }
+                }
                 override fun onStartTrackingTouch(s:SeekBar?) {}
                 override fun onStopTrackingTouch(s:SeekBar?) {}
             })
         }
         liveVolume = volume
         val settingsNote = TextView(this).apply {
-            text = "Higher sample rates may not be available on every Bluetooth route or phone."
+            text = "Quality and voice processing apply when the next recording starts. Live monitoring can be changed during a recording."
             textSize = 12f
             setTextColor(Color.LTGRAY)
         }
@@ -298,6 +308,8 @@ class MainActivity : ComponentActivity() {
             registerReceiver(statusReceiver, filter)
         }
         receiverRegistered = true
+        recordingActive = getSharedPreferences(MonitorService.PREFERENCES, MODE_PRIVATE)
+            .getBoolean(MonitorService.KEY_RECORDING, false)
         startService(Intent(this, MonitorService::class.java).setAction(MonitorService.ACTION_QUERY))
         status.text = getSharedPreferences(MonitorService.PREFERENCES, MODE_PRIVATE)
             .getString(MonitorService.KEY_STATUS, status.text.toString()) ?: status.text.toString()
@@ -315,6 +327,19 @@ class MainActivity : ComponentActivity() {
             receiverRegistered = false
         }
         super.onStop()
+    }
+
+    private fun sendLiveMonitoringSettings(enabled: Boolean, volume: Int) {
+        if (!recordingActive) return
+        val intent = Intent(this, MonitorService::class.java)
+            .setAction(MonitorService.ACTION_SET_MONITOR)
+            .putExtra(MonitorService.EXTRA_LIVE_MONITOR, enabled)
+            .putExtra(MonitorService.EXTRA_MONITOR_VOLUME, volume.coerceIn(0, 100))
+        try {
+            startService(intent)
+        } catch (error: Exception) {
+            status.text = "Couldn't update live monitoring: ${error.message ?: "unknown error"}"
+        }
     }
 
     private fun requestAndStart() {
