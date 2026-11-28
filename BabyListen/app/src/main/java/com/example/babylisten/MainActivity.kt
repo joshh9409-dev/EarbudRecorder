@@ -59,6 +59,13 @@ class MainActivity : ComponentActivity() {
 
     private val statusReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: android.content.Context?, intent: Intent?) {
+            if (intent?.action == MonitorService.ACTION_LEVEL) {
+                val db = intent.getIntExtra(MonitorService.EXTRA_DB, -90)
+                liveLevel?.text = "$db dB"
+                val filled = (((db + 90) * 12) / 90).coerceIn(0, 12)
+                levelBars?.text = "▮".repeat(filled) + "▯".repeat(12 - filled)
+                return
+            }
             if (intent?.action != MonitorService.ACTION_STATUS) return
             status.text = intent.getStringExtra(MonitorService.EXTRA_STATUS) ?: "Ready."
             if (!intent.getBooleanExtra(MonitorService.EXTRA_IS_RECORDING, false)) refreshRecordings()
