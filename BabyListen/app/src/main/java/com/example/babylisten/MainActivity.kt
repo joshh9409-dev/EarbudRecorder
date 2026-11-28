@@ -80,16 +80,27 @@ class MainActivity : ComponentActivity() {
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
-    ) { result ->
-        if (result[Manifest.permission.RECORD_AUDIO] == true) {
+    ) { _ ->
+        // Only missing permissions are requested, so RECORD_AUDIO may not be present
+        // in the result map when it was already granted. Check the actual permission state.
+        val microphoneGranted = ContextCompat.checkSelfPermission(
+            this, Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (microphoneGranted) {
             startRecording()
-            if (Build.VERSION.SDK_INT >= 31 && result[Manifest.permission.BLUETOOTH_CONNECT] == false) {
-                status.text = "Recording started without Bluetooth access. Android may use the phone microphone."
+            val warnings = mutableListOf<String>()
+            if (Build.VERSION.SDK_INT >= 31 &&
+                ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
+                warnings.add("Bluetooth access is denied; Android may use the phone microphone.")
             }
-            if (Build.VERSION.SDK_INT >= 33 && result[Manifest.permission.POST_NOTIFICATIONS] == false) {
-                status.text = "Starting recording. Notifications are disabled."
+            if (Build.VERSION.SDK_INT >= 33 &&
+                ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                warnings.add("Notifications are disabled.")
             }
-        } else status.text = "Microphone permission is required to record."
+            if (warnings.isNotEmpty()) status.text = "Starting recording. " + warnings.joinToString(" ")
+        } else {
+            status.text = "Microphone permission is required to record."
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
