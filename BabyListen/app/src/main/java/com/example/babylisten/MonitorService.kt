@@ -39,7 +39,15 @@ class MonitorService : Service() {
     private var previousMode = AudioManager.MODE_NORMAL
     private var previousCommunicationDevice: AudioDeviceInfo? = null
     private var foregroundStarted = false
+    private var finalizationRetryPosted = false
+    private var pendingStopReason: String? = null
     private val handler = Handler(Looper.getMainLooper())
+    private val finalizationRetry = object : Runnable {
+        override fun run() {
+            finalizationRetryPosted = false
+            stopAndSave(pendingStopReason)
+        }
+    }
     private val timer = object : Runnable {
         override fun run() {
             if (capture != null) {
@@ -273,23 +281,63 @@ class MonitorService : Service() {
     private fun writeIntLE(f: RandomAccessFile, v:Int) { f.write(v and 255); f.write((v shr 8) and 255); f.write((v shr 16) and 255); f.write((v shr 24) and 255) }
     private fun writeShortLE(f: RandomAccessFile, v:Int) { f.write(v and 255); f.write((v shr 8) and 255) }
 
-    private fun stopAndSave(reason:String?=null) {
-        if (capture == null) { reportStatus("No active recording to stop.",false); stopForegroundIfNeeded(); stopSelf(); return }
-        stopping.set(true)
-        try { capture?.stop() } catch (_:Exception) {}
-        try { worker?.join(1800) } catch (_:InterruptedException) { Thread.currentThread().interrupt() }
+    private fun stopAndSave(reason: String? = null) {
+        if (capture == null) {
+            handler.removeCallbacks(finalizationRetry)
+            finalizationRetryPosted = false
+            reportStatus("No active recording to stop.", false)
+            stopForegroundIfNeeded()
+            stopSelf()
+            return
+        }
+
+        if (!stopping.get()) {
+            stopping.set(true)
+            pendingStopReason = reason
+            handler.removeCallbacks(timer)
+            try { capture?.stop() } catch (_: Exception) {}
+        } else if (pendingStopReason == null && reason != null) {
+            pendingStopReason = reason
+        }
+
+        val activeWorker = worker
+        if (activeWorker != null && activeWorker.isAlive) {
+            try { activeWorker.join(1800) } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
+            if (activeWorker.isAlive) {
+                if (!finalizationRetryPosted) {
+                    finalizationRetryPosted = true
+                    reportStatus("Finishing recording…", true)
+                    handler.postDelayed(finalizationRetry, 250)
+                }
+                return
+            }
+        }
+
+        handler.removeCallbacks(finalizationRetry)
+        finalizationRetryPosted = false
         val pending = pendingPath?.let { File(it) }
         val destination = finalPath?.let { File(it) }
+        val finalReason = pendingStopReason ?: reason
         releaseAudio()
-        var saved:File?=null
-        if (pending != null && destination != null && pending.exists() && pending.length()>44 && !destination.exists()) {
-            if (pending.renameTo(destination)) saved=destination else pending.delete()
-        } else pending?.delete()
-        pendingPath=null; finalPath=null
-        handler.removeCallbacks(timer)
+        var saved: File? = null
+        if (pending != null && destination != null && pending.exists() &&
+            pending.length() > 44 && !destination.exists()) {
+            if (pending.renameTo(destination)) saved = destination else pending.delete()
+        } else {
+            pending?.delete()
+        }
+        pendingPath = null
+        finalPath = null
+        pendingStopReason = null
         restoreRouting()
-        reportStatus(reason ?: if(saved!=null) "Recording saved: ${saved.name}" else "Recording could not be saved.",false)
-        stopForegroundIfNeeded(); stopSelf()
+        reportStatus(
+            finalReason ?: if (saved != null) "Recording saved: ${saved.name}" else "Recording could not be saved.",
+            false
+        )
+        stopForegroundIfNeeded()
+        stopSelf()
     }
     private fun releaseAudio() {
         try { playback?.pause(); playback?.flush(); playback?.release() } catch (_:Exception) {}
