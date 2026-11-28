@@ -431,6 +431,9 @@ class MainActivity : ComponentActivity() {
                 refreshRecordings()
             }
         }
+        candidate.setOnSeekCompleteListener {
+            if (player === it) updatePlaybackProgress()
+        }
         candidate.setOnCompletionListener {
             if (player === it) {
                 player = null
@@ -448,12 +451,12 @@ class MainActivity : ComponentActivity() {
                 player = null
                 playingFile = null
                 playerPrepared = false
+                clearPlaybackUi()
+                releasePlaybackBoost()
+                status.text = "Playback failed (error $what, $extra)."
+                refreshRecordings()
             }
-            clearPlaybackUi()
-            releasePlaybackBoost()
             mediaPlayer.release()
-            status.text = "Playback failed (error $what, $extra)."
-            refreshRecordings()
             true
         }
         try {
