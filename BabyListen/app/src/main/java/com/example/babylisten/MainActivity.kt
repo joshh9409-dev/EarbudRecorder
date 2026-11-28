@@ -56,7 +56,7 @@ class MainActivity : ComponentActivity() {
 
         start.setOnClickListener { requestAndStart() }
         stop.setOnClickListener {
-            stopService(Intent(this, MonitorService::class.java).setAction(MonitorService.ACTION_STOP))
+            startService(Intent(this, MonitorService::class.java).setAction(MonitorService.ACTION_STOP))
             status.text = "Stopping and saving recording…"
             status.postDelayed({ status.text = "Recording stopped. Check Saved Recordings below."; refreshRecordings() }, 800)
         }
