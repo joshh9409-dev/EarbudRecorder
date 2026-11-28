@@ -61,8 +61,14 @@ class MonitorService : Service() {
                 if (capture != null) { reportStatus("A recording is already running.", true); return START_NOT_STICKY }
                 val path = intent.getStringExtra(EXTRA_OUTPUT)
                 if (path.isNullOrBlank()) { reportStatus("No output file was provided.", false); stopSelf(); return START_NOT_STICKY }
-                startForeground(NOTIFICATION_ID, notification("Preparing recording…"))
-                foregroundStarted = true
+                try {
+                    startForeground(NOTIFICATION_ID, notification("Preparing recording…"))
+                    foregroundStarted = true
+                } catch (error: Exception) {
+                    reportStatus("Recording could not start: ${error.message ?: "foreground microphone service unavailable"}", false)
+                    stopSelf(startId)
+                    return START_NOT_STICKY
+                }
                 monitoring = intent.getBooleanExtra(EXTRA_LIVE_MONITOR, false)
                 monitorVolume = intent.getIntExtra(EXTRA_MONITOR_VOLUME, 65).coerceIn(0,100) / 100f
                 sampleRate = when(intent.getIntExtra(EXTRA_QUALITY,1).coerceIn(0,2)) { 0 -> 16000; 1 -> 24000; else -> 44100 }
@@ -75,10 +81,21 @@ class MonitorService : Service() {
                 reportStatus("Ready. No recording is running.", false); stopSelf(startId)
             }
             ACTION_SET_MONITOR -> {
-                monitoring = intent.getBooleanExtra(EXTRA_LIVE_MONITOR, false)
-                monitorVolume = intent.getIntExtra(EXTRA_MONITOR_VOLUME, (monitorVolume*100).toInt()).coerceIn(0,100)/100f
-                playback?.setVolume(if (monitoring) monitorVolume else 0f)
-                reportStatus(if (monitoring) "Live monitoring enabled." else "Live monitoring off. Recording continues.", capture != null)
+                val requested = intent.getBooleanExtra(EXTRA_LIVE_MONITOR, false)
+                val requestedVolume = intent.getIntExtra(EXTRA_MONITOR_VOLUME, (monitorVolume * 100).toInt()).coerceIn(0, 100) / 100f
+                if (capture == null) {
+                    reportStatus("No active recording to update.", false)
+                    stopSelf(startId)
+                } else if (requested && playback == null) {
+                    monitoring = false
+                    monitorVolume = requestedVolume
+                    reportStatus("Live monitoring is unavailable on this device. Recording continues.", true)
+                } else {
+                    monitoring = requested
+                    monitorVolume = requestedVolume
+                    playback?.setVolume(if (monitoring) monitorVolume else 0f)
+                    reportStatus(if (monitoring) "Live monitoring enabled." else "Live monitoring off. Recording continues.", true)
+                }
             }
         }
         return START_NOT_STICKY
@@ -86,6 +103,8 @@ class MonitorService : Service() {
 
     private fun beginCapture(path: String) {
         val pending = File("$path.pending")
+        var candidateRecorder: AudioRecord? = null
+        var candidateTrack: AudioTrack? = null
         try {
             File(path).parentFile?.mkdirs()
             if (pending.exists()) pending.delete()
@@ -93,12 +112,16 @@ class MonitorService : Service() {
             audioManager = manager
             previousMode = manager.mode
             manager.mode = AudioManager.MODE_IN_COMMUNICATION
-            if (Build.VERSION.SDK_INT >= 31 && checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED) {
+            if (Build.VERSION.SDK_INT >= 31 &&
+                checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED) {
+                previousCommunicationDevice = manager.communicationDevice
                 val device = manager.availableCommunicationDevices.firstOrNull {
                     it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
-                    (Build.VERSION.SDK_INT >= 33 && it.type == AudioDeviceInfo.TYPE_BLE_HEADSET)
+                        (Build.VERSION.SDK_INT >= 33 && it.type == AudioDeviceInfo.TYPE_BLE_HEADSET)
                 }
-                if (device != null) manager.setCommunicationDevice(device)
+                if (device != null && !manager.setCommunicationDevice(device)) {
+                    Log.w(TAG, "Android rejected the Bluetooth communication output route")
+                }
             }
             val min = AudioRecord.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
             if (min <= 0) throw IllegalStateException("This device does not support the selected recording quality.")
@@ -107,21 +130,48 @@ class MonitorService : Service() {
                 .setAudioSource(MediaRecorder.AudioSource.MIC)
                 .setAudioFormat(AudioFormat.Builder().setSampleRate(sampleRate).setChannelMask(AudioFormat.CHANNEL_IN_MONO).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
                 .setBufferSizeInBytes(bufferSize).build()
+            candidateRecorder = recorder
             if (recorder.state != AudioRecord.STATE_INITIALIZED) throw IllegalStateException("Microphone could not be initialised.")
+
+            val canInspectBluetooth = Build.VERSION.SDK_INT < 31 ||
+                checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+            val bluetoothInput = if (canInspectBluetooth) {
+                manager.getDevices(AudioManager.GET_DEVICES_INPUTS).firstOrNull {
+                    it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                        (Build.VERSION.SDK_INT >= 33 && it.type == AudioDeviceInfo.TYPE_BLE_HEADSET)
+                }
+            } else null
+            if (bluetoothInput != null && !recorder.setPreferredDevice(bluetoothInput)) {
+                Log.w(TAG, "Android rejected the preferred Bluetooth microphone input")
+            }
+
             if (noiseReductionEnabled && NoiseSuppressor.isAvailable()) {
                 noiseSuppressor = NoiseSuppressor.create(recorder.audioSessionId)?.apply { enabled = true }
             }
             if (autoLevelEnabled && AutomaticGainControl.isAvailable()) {
                 automaticGain = AutomaticGainControl.create(recorder.audioSessionId)?.apply { enabled = true }
             }
-            val outputMin = AudioTrack.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
-            val track = AudioTrack.Builder()
-                .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
-                .setAudioFormat(AudioFormat.Builder().setSampleRate(sampleRate).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
-                .setBufferSizeInBytes((outputMin.coerceAtLeast(1024) * 2))
-                .setTransferMode(AudioTrack.MODE_STREAM).build()
-            if (track.state != AudioTrack.STATE_INITIALIZED) throw IllegalStateException("Audio output could not be initialised.")
-            track.setVolume(if (monitoring) monitorVolume else 0f)
+            var track: AudioTrack? = null
+            try {
+                val outputMin = AudioTrack.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
+                if (outputMin > 0) {
+                    val candidate = AudioTrack.Builder()
+                        .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+                        .setAudioFormat(AudioFormat.Builder().setSampleRate(sampleRate).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
+                        .setBufferSizeInBytes(outputMin * 2)
+                        .setTransferMode(AudioTrack.MODE_STREAM).build()
+                    if (candidate.state == AudioTrack.STATE_INITIALIZED) track = candidate
+                    else candidate.release()
+                }
+            } catch (outputError: Exception) {
+                Log.w(TAG, "Live monitoring output is unavailable; recording can continue", outputError)
+            }
+            candidateTrack = track
+            if (monitoring && track == null) {
+                monitoring = false
+                Log.w(TAG, "Live monitoring was requested but no usable audio output is available")
+            }
+            track?.setVolume(if (monitoring) monitorVolume else 0f)
             capture = recorder
             playback = track
             pendingPath = pending.absolutePath
@@ -129,7 +179,7 @@ class MonitorService : Service() {
             startedAt = SystemClock.elapsedRealtime()
             stopping.set(false)
             recorder.startRecording()
-            if (monitoring) track.play()
+            if (monitoring) track?.play()
             writeWavHeader(pending, sampleRate, 0)
             worker = Thread {
                 var dataBytes = 0L
@@ -151,8 +201,11 @@ class MonitorService : Service() {
                                 file.write(bytes)
                                 dataBytes += bytes.size
                                 if (monitoring) {
-                                    if (track.playState != AudioTrack.PLAYSTATE_PLAYING) track.play()
-                                    track.write(buffer, 0, count, AudioTrack.WRITE_BLOCKING)
+                                    val activeTrack = track
+                                    if (activeTrack != null) {
+                                        if (activeTrack.playState != AudioTrack.PLAYSTATE_PLAYING) activeTrack.play()
+                                        activeTrack.write(buffer, 0, count, AudioTrack.WRITE_BLOCKING)
+                                    }
                                 }
                                 val rms = sqrt(sum / count).coerceAtLeast(1.0)
                                 val db = (20 * log10(rms / 32768.0)).toInt().coerceIn(-90, 0)
@@ -163,20 +216,47 @@ class MonitorService : Service() {
                     }
                 } catch (e: Exception) {
                     Log.e(TAG, "Audio capture loop failed", e)
-                    handler.post { stopAndSave("Recording stopped: ${e.message ?: "audio capture error"}.") }
+                    if (!stopping.get()) {
+                        handler.post {
+                            if (!stopping.get() && capture === recorder) {
+                                stopAndSave("Recording stopped: ${e.message ?: "audio capture error"}.")
+                            }
+                        }
+                    }
                 }
             }.also { it.name = "BudListen-AudioCapture"; it.start() }
             handler.removeCallbacks(timer); handler.post(timer)
-            val routed = if (Build.VERSION.SDK_INT >= 23) recorder.routedDevice?.productName?.toString() else null
-            reportStatus("Recording from ${routed ?: "Android-selected microphone"} · Live monitoring ${if (monitoring) "on" else "off"}", true)
+            recorder.addOnRoutingChangedListener({ routing ->
+                if (capture === recorder) reportMicrophoneRoute(routing.routedDevice)
+            }, handler)
+            reportMicrophoneRoute(recorder.routedDevice)
         } catch (e: Exception) {
             Log.e(TAG, "Could not start audio capture", e)
+            try { if (candidateTrack !== playback) candidateTrack?.release() } catch (_: Exception) {}
+            try { if (candidateRecorder !== capture) candidateRecorder?.release() } catch (_: Exception) {}
             pending.delete()
             releaseAudio()
             restoreRouting()
             reportStatus("Recording failed: ${e.message ?: "unknown error"}", false)
             stopForegroundIfNeeded(); stopSelf()
         }
+    }
+
+    private fun reportMicrophoneRoute(device: AudioDeviceInfo?) {
+        val route = when {
+            device == null -> "Android has not confirmed the active microphone route yet"
+            device.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                (Build.VERSION.SDK_INT >= 33 && device.type == AudioDeviceInfo.TYPE_BLE_HEADSET) -> {
+                val name = device.productName?.toString()?.takeIf { it.isNotBlank() }
+                if (name == null) "Bluetooth microphone" else "Bluetooth microphone (${name})"
+            }
+            device.type == AudioDeviceInfo.TYPE_BUILTIN_MIC -> "phone microphone"
+            else -> {
+                val name = device.productName?.toString()?.takeIf { it.isNotBlank() }
+                if (name == null) "Android-selected microphone" else "${name} microphone"
+            }
+        }
+        reportStatus("Recording from ${route} · Live monitoring ${if (monitoring) "on" else "off"}", true)
     }
 
     private fun writeWavHeader(file: File, rate: Int, dataSize: Long) {
@@ -219,12 +299,19 @@ class MonitorService : Service() {
         playback=null; capture=null; worker=null; noiseSuppressor=null; automaticGain=null
     }
     private fun restoreRouting() {
-        val manager=audioManager
+        val manager = audioManager
         try {
-            if (Build.VERSION.SDK_INT>=31) manager?.clearCommunicationDevice()
-            manager?.mode=previousMode
-        } catch (_:Exception) {}
-        audioManager=null
+            if (Build.VERSION.SDK_INT >= 31) {
+                val previous = previousCommunicationDevice
+                if (previous != null) manager?.setCommunicationDevice(previous)
+                else manager?.clearCommunicationDevice()
+            }
+            manager?.mode = previousMode
+        } catch (error: Exception) {
+            Log.w(TAG, "Could not fully restore the previous audio route", error)
+        }
+        previousCommunicationDevice = null
+        audioManager = null
     }
     private fun reportStatus(message:String, recording:Boolean) {
         getSharedPreferences(PREFERENCES,Context.MODE_PRIVATE).edit().putString(KEY_STATUS,message).putBoolean(KEY_RECORDING,recording).apply()
