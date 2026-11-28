@@ -162,8 +162,7 @@ class MainActivity : Activity() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             clipChildren = false
-            clipToPadding = false
-            setPadding(dp(14), dp(12), dp(14), 0)
+                setPadding(dp(14), dp(12), dp(14), 0)
             setBackgroundColor(0xFF05060C.toInt())
             applySystemInsets(this)
         }
