@@ -6,11 +6,13 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.media.MediaPlayer
+import android.media.audiofx.LoudnessEnhancer
 import android.os.Build
 import android.os.Bundle
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -25,6 +27,9 @@ class MainActivity : ComponentActivity() {
     private lateinit var status: TextView
     private lateinit var recordings: LinearLayout
     private var player: MediaPlayer? = null
+    private var loudnessEnhancer: LoudnessEnhancer? = null
+    private var playbackBoostMb = 3000
+    private lateinit var volumeLabel: TextView
     private var playingFile: File? = null
     private var receiverRegistered = false
 
@@ -67,6 +72,21 @@ class MainActivity : ComponentActivity() {
         val start = Button(this).apply { text = "START RECORDING" }
         val stop = Button(this).apply { text = "STOP AND SAVE" }
         val stopPlayback = Button(this).apply { text = "STOP PLAYBACK" }
+        volumeLabel = TextView(this).apply { text = "Playback boost: 3 dB"; textSize = 16f }
+        val volumeBoost = SeekBar(this).apply {
+            max = 6000
+            progress = playbackBoostMb
+            contentDescription = "Playback volume boost"
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                    playbackBoostMb = progress
+                    volumeLabel.text = "Playback boost: ${progress / 1000f} dB"
+                    applyPlaybackBoost()
+                }
+                override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+                override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+            })
+        }
         val heading = TextView(this).apply {
             text = "\nSAVED RECORDINGS"
             textSize = 18f
@@ -80,6 +100,8 @@ class MainActivity : ComponentActivity() {
         layout.addView(start)
         layout.addView(stop)
         layout.addView(stopPlayback)
+        layout.addView(volumeLabel)
+        layout.addView(volumeBoost)
         layout.addView(heading)
         layout.addView(
             scrollView,
@@ -207,6 +229,16 @@ class MainActivity : ComponentActivity() {
 
         candidate.setOnPreparedListener {
             if (player === it) {
+                try {
+                    loudnessEnhancer?.release()
+                    loudnessEnhancer = LoudnessEnhancer(it.audioSessionId).apply {
+                        setTargetGain(playbackBoostMb)
+                        enabled = true
+                    }
+                } catch (_: Exception) {
+                    loudnessEnhancer = null
+                    status.text = "Playing without extra volume boost."
+                }
                 it.start()
                 status.text = "Playing ${file.name}"
             }
@@ -215,6 +247,7 @@ class MainActivity : ComponentActivity() {
             if (player === it) {
                 player = null
                 playingFile = null
+                releasePlaybackBoost()
                 it.release()
                 status.text = "Playback finished."
             }
@@ -224,6 +257,7 @@ class MainActivity : ComponentActivity() {
                 player = null
                 playingFile = null
             }
+            releasePlaybackBoost()
             mediaPlayer.release()
             status.text = "Playback failed (error $what, $extra)."
             true
@@ -243,10 +277,28 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun applyPlaybackBoost() {
+        try {
+            loudnessEnhancer?.setTargetGain(playbackBoostMb)
+        } catch (_: Exception) {
+            status.text = "Playback boost is unavailable on this device."
+        }
+    }
+
+    private fun releasePlaybackBoost() {
+        try {
+            loudnessEnhancer?.release()
+        } catch (_: Exception) {
+            // The audio effect may already have been released.
+        }
+        loudnessEnhancer = null
+    }
+
     private fun stopPlayback() {
         val active = player
         player = null
         playingFile = null
+        releasePlaybackBoost()
         if (active != null) {
             try {
                 if (active.isPlaying) active.stop()
