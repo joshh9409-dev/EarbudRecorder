@@ -1010,14 +1010,13 @@ class MainActivity : Activity() {
             String.format(Locale.UK, "%.0f KB", bytes / 1024.0)
     }
 
-        private fun label(t: String, s: Float, c: Int) = TextView(this).apply {
+    private fun label(t: String, s: Float, c: Int) = TextView(this).apply {
         text = t
         textSize = s
         setTextColor(c)
         includeFontPadding = true
         setLineSpacing(0f, 1.05f)
         gravity = Gravity.CENTER_VERTICAL
-        clipToPadding = false
     }
 
     private fun panel() = LinearLayout(this).apply {
