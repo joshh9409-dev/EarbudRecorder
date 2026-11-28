@@ -6,14 +6,17 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.media.*
 import android.media.audiofx.NoiseSuppressor
 import android.media.audiofx.AutomaticGainControl
 import android.os.*
 import android.util.Log
+import androidx.core.content.ContextCompat
 import java.io.File
 import java.io.RandomAccessFile
 import java.util.concurrent.atomic.AtomicBoolean
@@ -39,6 +42,8 @@ class MonitorService : Service() {
     private var previousMode = AudioManager.MODE_NORMAL
     private var previousCommunicationDevice: AudioDeviceInfo? = null
     private var communicationDeviceChanged = false
+    private var legacyScoRequested = false
+    private var legacyScoReceiver: BroadcastReceiver? = null
     private var microphoneRouteLabel = "Android has not confirmed the active microphone route yet"
     private var foregroundStarted = false
     private var finalizationRetryPosted = false
@@ -135,6 +140,46 @@ class MonitorService : Service() {
             audioManager = manager
             previousMode = manager.mode
             manager.mode = AudioManager.MODE_IN_COMMUNICATION
+            if (Build.VERSION.SDK_INT < 31) {
+                // Android 10/11 require an explicit SCO request before a Bluetooth
+                // headset microphone can become an active AudioRecord input.
+                val receiver = object : BroadcastReceiver() {
+                    override fun onReceive(context: Context?, intent: Intent?) {
+                        if (intent?.action != AudioManager.ACTION_SCO_AUDIO_STATE_UPDATED) return
+                        when (intent.getIntExtra(
+                            AudioManager.EXTRA_SCO_AUDIO_STATE,
+                            AudioManager.SCO_AUDIO_STATE_ERROR
+                        )) {
+                            AudioManager.SCO_AUDIO_STATE_CONNECTED -> {
+                                val activeRecorder = capture ?: return
+                                selectLegacyBluetoothInput(manager, activeRecorder)
+                                reportMicrophoneRoute(activeRecorder.routedDevice)
+                            }
+                            AudioManager.SCO_AUDIO_STATE_DISCONNECTED -> {
+                                capture?.let { reportMicrophoneRoute(it.routedDevice) }
+                            }
+                        }
+                    }
+                }
+                try {
+                    ContextCompat.registerReceiver(
+                        this,
+                        receiver,
+                        IntentFilter(AudioManager.ACTION_SCO_AUDIO_STATE_UPDATED),
+                        ContextCompat.RECEIVER_NOT_EXPORTED
+                    )
+                    legacyScoReceiver = receiver
+                } catch (receiverError: Exception) {
+                    Log.w(TAG, "Could not observe legacy Bluetooth SCO state", receiverError)
+                }
+                try {
+                    manager.startBluetoothSco()
+                    legacyScoRequested = true
+                    manager.isBluetoothScoOn = true
+                } catch (scoError: Exception) {
+                    Log.w(TAG, "Could not start legacy Bluetooth SCO; Android may use the phone microphone", scoError)
+                }
+            }
             if (Build.VERSION.SDK_INT >= 31 &&
                 checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED) {
                 previousCommunicationDevice = manager.communicationDevice
@@ -216,6 +261,9 @@ class MonitorService : Service() {
             }
             capture = recorder
             playback = track
+            if (Build.VERSION.SDK_INT < 31 && manager.isBluetoothScoOn) {
+                selectLegacyBluetoothInput(manager, recorder)
+            }
             pendingPath = pending.absolutePath
             finalPath = path
             startedAt = SystemClock.elapsedRealtime()
@@ -315,6 +363,16 @@ class MonitorService : Service() {
             restoreRouting()
             reportStatus("Recording failed: ${e.message ?: "unknown error"}", false)
             stopForegroundIfNeeded(); stopSelf()
+        }
+    }
+
+    private fun selectLegacyBluetoothInput(manager: AudioManager, recorder: AudioRecord) {
+        if (Build.VERSION.SDK_INT >= 31) return
+        val bluetoothInput = manager.getDevices(AudioManager.GET_DEVICES_INPUTS).firstOrNull {
+            it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+        }
+        if (bluetoothInput != null && !recorder.setPreferredDevice(bluetoothInput)) {
+            Log.w(TAG, "Android rejected the legacy Bluetooth SCO microphone input")
         }
     }
 
@@ -458,6 +516,21 @@ class MonitorService : Service() {
     }
     private fun restoreRouting() {
         val manager = audioManager
+        legacyScoReceiver?.let { receiver ->
+            try { unregisterReceiver(receiver) } catch (error: Exception) {
+                Log.w(TAG, "Could not unregister the legacy Bluetooth SCO receiver", error)
+            }
+        }
+        legacyScoReceiver = null
+        if (legacyScoRequested) {
+            try {
+                manager?.stopBluetoothSco()
+                manager?.isBluetoothScoOn = false
+            } catch (error: Exception) {
+                Log.w(TAG, "Could not stop the legacy Bluetooth SCO route", error)
+            }
+        }
+        legacyScoRequested = false
         try {
             if (Build.VERSION.SDK_INT >= 31 && communicationDeviceChanged) {
                 val previous = previousCommunicationDevice
