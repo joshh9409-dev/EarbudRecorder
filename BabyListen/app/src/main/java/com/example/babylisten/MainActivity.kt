@@ -1,13 +1,16 @@
 package com.example.babylisten
 
 import android.Manifest
+import android.content.BroadcastReceiver
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.media.MediaPlayer
 import android.os.Build
 import android.os.Bundle
 import android.widget.Button
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -22,50 +25,105 @@ class MainActivity : ComponentActivity() {
     private lateinit var status: TextView
     private lateinit var recordings: LinearLayout
     private var player: MediaPlayer? = null
+    private var playingFile: File? = null
+    private var receiverRegistered = false
+
+    private val statusReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: android.content.Context?, intent: Intent?) {
+            if (intent?.action != MonitorService.ACTION_STATUS) return
+            status.text = intent.getStringExtra(MonitorService.EXTRA_STATUS) ?: "Ready."
+            if (!intent.getBooleanExtra(MonitorService.EXTRA_IS_RECORDING, false)) {
+                refreshRecordings()
+            }
+        }
+    }
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { result ->
-        if (result[Manifest.permission.RECORD_AUDIO] == true) startRecording()
-        else status.text = "Microphone permission is required to record."
+        if (result[Manifest.permission.RECORD_AUDIO] == true) {
+            startRecording()
+            if (Build.VERSION.SDK_INT >= 33 && result[Manifest.permission.POST_NOTIFICATIONS] == false) {
+                status.text = "Starting recording. Notifications are disabled, so the recording notification may be hidden."
+            }
+        } else {
+            status.text = "Microphone permission is required to record."
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(32, 48, 32, 32)
+            setPadding(32, 48, 32, 24)
         }
         status = TextView(this).apply {
             textSize = 18f
-            text = "BabyListen\nRecord with your connected earbuds, then play recordings back through your earbuds."
+            text = "BabyListen\nRecord with your connected earbuds, then play saved recordings through your earbuds."
         }
         val start = Button(this).apply { text = "START RECORDING" }
         val stop = Button(this).apply { text = "STOP AND SAVE" }
+        val stopPlayback = Button(this).apply { text = "STOP PLAYBACK" }
         val heading = TextView(this).apply {
             text = "\nSAVED RECORDINGS"
             textSize = 18f
         }
         recordings = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val scrollView = ScrollView(this).apply {
+            addView(recordings)
+        }
+
         layout.addView(status)
         layout.addView(start)
         layout.addView(stop)
+        layout.addView(stopPlayback)
         layout.addView(heading)
-        layout.addView(recordings)
+        layout.addView(
+            scrollView,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            )
+        )
         setContentView(layout)
 
         start.setOnClickListener { requestAndStart() }
         stop.setOnClickListener {
             startService(Intent(this, MonitorService::class.java).setAction(MonitorService.ACTION_STOP))
             status.text = "Stopping and saving recording…"
-            status.postDelayed({ status.text = "Recording stopped. Check Saved Recordings below."; refreshRecordings() }, 800)
         }
+        stopPlayback.setOnClickListener { stopPlayback() }
+        refreshRecordings()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        val filter = IntentFilter(MonitorService.ACTION_STATUS)
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(statusReceiver, filter, RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("DEPRECATION")
+            registerReceiver(statusReceiver, filter)
+        }
+        receiverRegistered = true
+        status.text = getSharedPreferences(MonitorService.PREFERENCES, MODE_PRIVATE)
+            .getString(MonitorService.KEY_STATUS, status.text.toString())
+            ?: status.text.toString()
         refreshRecordings()
     }
 
     override fun onResume() {
         super.onResume()
         refreshRecordings()
+    }
+
+    override fun onStop() {
+        if (receiverRegistered) {
+            unregisterReceiver(statusReceiver)
+            receiverRegistered = false
+        }
+        super.onStop()
     }
 
     private fun requestAndStart() {
@@ -79,27 +137,42 @@ class MainActivity : ComponentActivity() {
 
     private fun startRecording() {
         val dir = File(filesDir, "recordings").apply { mkdirs() }
-        val stamp = SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.UK).format(Date())
+        val stamp = SimpleDateFormat("yyyy-MM-dd_HH-mm-ss-SSS", Locale.UK).format(Date())
         val file = File(dir, "BabyListen_$stamp.m4a")
         val intent = Intent(this, MonitorService::class.java)
             .setAction(MonitorService.ACTION_START)
             .putExtra(MonitorService.EXTRA_OUTPUT, file.absolutePath)
-        ContextCompat.startForegroundService(this, intent)
-        status.text = "Recording… Your audio will be saved when you press STOP AND SAVE."
+        try {
+            ContextCompat.startForegroundService(this, intent)
+            status.text = "Starting recording…"
+        } catch (error: Exception) {
+            status.text = "Couldn't start recording: ${error.message ?: "unknown error"}"
+        }
     }
 
     private fun refreshRecordings() {
         if (!::recordings.isInitialized) return
         recordings.removeAllViews()
         val dir = File(filesDir, "recordings")
-        val files = dir.listFiles()?.filter { it.isFile && it.extension == "m4a" }?.sortedByDescending { it.lastModified() }.orEmpty()
+        val files = dir.listFiles()
+            ?.filter { it.isFile && it.extension.equals("m4a", ignoreCase = true) }
+            ?.sortedByDescending { it.lastModified() }
+            .orEmpty()
+
         if (files.isEmpty()) {
             recordings.addView(TextView(this).apply { text = "No recordings saved yet." })
             return
         }
+
         files.forEach { file ->
-            val row = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, 12, 0, 12) }
-            row.addView(TextView(this).apply { text = file.name; textSize = 15f })
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(0, 12, 0, 12)
+            }
+            row.addView(TextView(this).apply {
+                text = file.name
+                textSize = 15f
+            })
             val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
             actions.addView(Button(this@MainActivity).apply {
                 text = "PLAY"
@@ -108,9 +181,12 @@ class MainActivity : ComponentActivity() {
             actions.addView(Button(this@MainActivity).apply {
                 text = "DELETE"
                 setOnClickListener {
-                    if (player != null) { player?.release(); player = null }
-                    file.delete()
-                    refreshRecordings()
+                    if (playingFile?.absolutePath == file.absolutePath) stopPlayback()
+                    if (file.delete()) {
+                        refreshRecordings()
+                    } else {
+                        Toast.makeText(this@MainActivity, "Couldn't delete that recording.", Toast.LENGTH_SHORT).show()
+                    }
                 }
             })
             row.addView(actions)
@@ -119,22 +195,65 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun play(file: File) {
-        try {
-            player?.release()
-            player = MediaPlayer().apply {
-                setDataSource(file.absolutePath)
-                setOnPreparedListener { it.start(); status.text = "Playing ${file.name}" }
-                setOnCompletionListener { it.release(); player = null; status.text = "Playback finished." }
-                prepareAsync()
+        stopPlayback()
+        val candidate = MediaPlayer()
+        player = candidate
+        playingFile = file
+
+        candidate.setOnPreparedListener {
+            if (player === it) {
+                it.start()
+                status.text = "Playing ${file.name}"
             }
+        }
+        candidate.setOnCompletionListener {
+            if (player === it) {
+                player = null
+                playingFile = null
+                it.release()
+                status.text = "Playback finished."
+            }
+        }
+        candidate.setOnErrorListener { mediaPlayer, what, extra ->
+            if (player === mediaPlayer) {
+                player = null
+                playingFile = null
+            }
+            mediaPlayer.release()
+            status.text = "Playback failed (error $what, $extra)."
+            true
+        }
+
+        try {
+            candidate.setDataSource(file.absolutePath)
+            candidate.prepareAsync()
+            status.text = "Preparing playback…"
         } catch (error: Exception) {
-            status.text = "Couldn't play recording: ${error.message}"
+            if (player === candidate) {
+                player = null
+                playingFile = null
+            }
+            candidate.release()
+            status.text = "Couldn't play recording: ${error.message ?: "unknown error"}"
+        }
+    }
+
+    private fun stopPlayback() {
+        val active = player
+        player = null
+        playingFile = null
+        if (active != null) {
+            try {
+                if (active.isPlaying) active.stop()
+            } catch (_: Exception) {
+                // The player may still be preparing or may already have stopped.
+            }
+            active.release()
         }
     }
 
     override fun onDestroy() {
-        player?.release()
-        player = null
+        stopPlayback()
         super.onDestroy()
     }
 }
