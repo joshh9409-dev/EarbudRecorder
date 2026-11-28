@@ -19,6 +19,7 @@ import android.os.Looper
 import android.view.Gravity
 import android.view.View
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.RadioButton
 import android.widget.RadioGroup
 import android.widget.LinearLayout
@@ -51,6 +52,10 @@ class MainActivity : ComponentActivity() {
     }
     private var receiverRegistered = false
     private lateinit var preferences: SharedPreferences
+    private var liveMonitorToggle: CheckBox? = null
+    private var liveVolume: SeekBar? = null
+    private var liveLevel: TextView? = null
+    private var levelBars: TextView? = null
 
     private val statusReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: android.content.Context?, intent: Intent?) {
@@ -116,14 +121,14 @@ class MainActivity : ComponentActivity() {
         )
         qualityOptions.forEach { qualityGroup.addView(it) }
         qualityGroup.check(preferences.getInt(KEY_QUALITY, 1).coerceIn(0, 2))
-        val settingsNote = TextView(this).apply {
+        val liveTitle = settingsLabel("LIVE MONITORING (OPTIONAL)")\n        val monitorToggle = CheckBox(this).apply {\n            text = "Listen to the microphone live through connected audio output"\n            setTextColor(Color.WHITE)\n            isChecked = preferences.getBoolean(KEY_LIVE_MONITOR, false)\n            setOnCheckedChangeListener { _, checked -> preferences.edit().putBoolean(KEY_LIVE_MONITOR, checked).apply() }\n        }\n        liveMonitorToggle = monitorToggle\n        val volumeTitle = settingsLabel("LIVE MONITOR VOLUME")\n        val volume = SeekBar(this).apply {\n            max = 100\n            progress = preferences.getInt(KEY_MONITOR_VOLUME, 65).coerceIn(0,100)\n            progressTintList = android.content.res.ColorStateList.valueOf(GOLD)\n            thumbTintList = android.content.res.ColorStateList.valueOf(RED)\n            setOnSeekBarChangeListener(object: SeekBar.OnSeekBarChangeListener {\n                override fun onProgressChanged(s:SeekBar?, value:Int, fromUser:Boolean) { if(fromUser) preferences.edit().putInt(KEY_MONITOR_VOLUME,value).apply() }\n                override fun onStartTrackingTouch(s:SeekBar?) {}\n                override fun onStopTrackingTouch(s:SeekBar?) {}\n            })\n        }\n        liveVolume = volume\n        val settingsNote = TextView(this).apply {
             text = "Higher sample rates may not be available on every Bluetooth route or phone."
             textSize = 12f
             setTextColor(Color.LTGRAY)
         }
         settingsPanel.addView(qualityTitle)
         settingsPanel.addView(qualityGroup)
-        settingsPanel.addView(settingsNote)
+        settingsPanel.addView(liveTitle)\n        settingsPanel.addView(monitorToggle)\n        settingsPanel.addView(volumeTitle)\n        settingsPanel.addView(volume)\n        settingsPanel.addView(settingsNote)
         settingsPanel.visibility = View.GONE
         settingsButton.setOnClickListener {
             val show = settingsPanel.visibility != View.VISIBLE
@@ -133,7 +138,7 @@ class MainActivity : ComponentActivity() {
         qualityGroup.setOnCheckedChangeListener { _, checkedId ->
             if (checkedId in 0..2) preferences.edit().putInt(KEY_QUALITY, checkedId).apply()
         }
-        val start = makeButton("START RECORDING", RED)
+        val liveMeterPanel = LinearLayout(this).apply {\n            orientation = LinearLayout.VERTICAL; setPadding(dp(12),dp(10),dp(12),dp(10)); background = rounded(BG_CARD,GOLD,1)\n        }\n        val meterTitle = TextView(this).apply { text = "LIVE NOISE LEVEL"; setTextColor(GOLD); textSize=14f; typeface=Typeface.DEFAULT_BOLD }\n        val meterRow = LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL; gravity=Gravity.CENTER_VERTICAL }\n        val meterDb = TextView(this).apply { text="-- dB"; setTextColor(Color.WHITE); textSize=22f; typeface=Typeface.DEFAULT_BOLD }\n        val meterGraph = TextView(this).apply { text="▯▯▯▯▯▯▯▯▯▯▯▯"; setTextColor(0xFF38D65A.toInt()); textSize=20f; setPadding(dp(12),0,0,0) }\n        liveLevel=meterDb; levelBars=meterGraph; meterRow.addView(meterDb); meterRow.addView(meterGraph)\n        liveMeterPanel.addView(meterTitle); liveMeterPanel.addView(meterRow)\n        val start = makeButton("START RECORDING", RED)
         val stop = makeButton("STOP AND SAVE", GOLD)
         val playbackTimeLabel = TextView(this).apply {
             text = "00:00 / 00:00"
@@ -204,7 +209,7 @@ class MainActivity : ComponentActivity() {
         layout.addView(settingsPanel, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
         ).apply { bottomMargin = dp(9) })
-        layout.addView(start, matchWidth())
+        layout.addView(liveMeterPanel, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin=dp(10) })\n        layout.addView(start, matchWidth())
         layout.addView(stop, matchWidth())
         layout.addView(playbackControls, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
@@ -225,7 +230,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        val filter = IntentFilter(MonitorService.ACTION_STATUS)
+        val filter = IntentFilter().apply { addAction(MonitorService.ACTION_STATUS); addAction(MonitorService.ACTION_LEVEL) }
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(statusReceiver, filter, RECEIVER_NOT_EXPORTED)
         else {
             @Suppress("DEPRECATION")
@@ -264,11 +269,11 @@ class MainActivity : ComponentActivity() {
     private fun startRecording() {
         val dir = File(filesDir, "recordings").apply { mkdirs() }
         val stamp = SimpleDateFormat("yyyy-MM-dd_HH-mm-ss-SSS", Locale.UK).format(Date())
-        val file = File(dir, "BudListen_$stamp.m4a")
+        val file = File(dir, "BudListen_$stamp.wav")
         val intent = Intent(this, MonitorService::class.java)
             .setAction(MonitorService.ACTION_START)
             .putExtra(MonitorService.EXTRA_OUTPUT, file.absolutePath)
-            .putExtra(MonitorService.EXTRA_QUALITY, preferences.getInt(KEY_QUALITY, 1).coerceIn(0, 2))
+            .putExtra(MonitorService.EXTRA_QUALITY, preferences.getInt(KEY_QUALITY, 1).coerceIn(0, 2))\n            .putExtra(MonitorService.EXTRA_LIVE_MONITOR, preferences.getBoolean(KEY_LIVE_MONITOR, false))\n            .putExtra(MonitorService.EXTRA_MONITOR_VOLUME, preferences.getInt(KEY_MONITOR_VOLUME, 65))
         try {
             ContextCompat.startForegroundService(this, intent)
             status.text = "Starting recording…"
@@ -281,7 +286,7 @@ class MainActivity : ComponentActivity() {
         if (!::recordings.isInitialized) return
         recordings.removeAllViews()
         val files = File(filesDir, "recordings").listFiles()
-            ?.filter { it.isFile && it.extension.equals("m4a", ignoreCase = true) }
+            ?.filter { it.isFile && (it.extension.equals("m4a", ignoreCase = true) || it.extension.equals("wav", ignoreCase = true)) }
             ?.sortedByDescending { it.lastModified() }.orEmpty()
 
         if (files.isEmpty()) {
@@ -584,7 +589,7 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         private const val MAX_BOOST_MB = 3000
-        private const val KEY_QUALITY = "recording_quality"
+        private const val KEY_QUALITY = "recording_quality"\n        private const val KEY_LIVE_MONITOR = "live_monitor"\n        private const val KEY_MONITOR_VOLUME = "monitor_volume"
         private const val RED = 0xFFB51224.toInt()
         private const val GOLD = 0xFFD6AE45.toInt()
         private const val DARK_GOLD = 0xFFC49A32.toInt()
