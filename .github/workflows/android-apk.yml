@@ -1,8 +1,11 @@
-name: Build Android APK
+name: Build BabyListen APK
 
 on:
   push:
     branches: [ "main" ]
+    paths:
+      - "BabyListen/**"
+      - ".github/workflows/android-apk.yml"
   workflow_dispatch:
 
 permissions:
@@ -23,11 +26,11 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.9"
-      - name: Build debug APK
-        run: gradle assembleDebug
+      - name: Build BabyListen debug APK
+        run: gradle -p BabyListen assembleDebug
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: BabyListen-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
+          path: BabyListen/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
