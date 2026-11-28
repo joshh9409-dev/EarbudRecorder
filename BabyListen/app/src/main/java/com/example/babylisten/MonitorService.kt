@@ -116,7 +116,15 @@ class MonitorService : Service() {
                 }
             }
             candidate.prepare()
-            processingNote = configureVoiceProcessing(candidate.audioSessionId, reduceNoise, autoLevel)
+            processingNote = when {
+                reduceNoise && autoLevel ->
+                    "Noise reduction and automatic voice level are not supported by Android's MediaRecorder API; this recording is saved without those effects."
+                reduceNoise ->
+                    "Noise reduction is not supported by Android's MediaRecorder API; this recording is saved without that effect."
+                autoLevel ->
+                    "Automatic voice level is not supported by Android's MediaRecorder API; this recording is saved without that effect."
+                else -> ""
+            }
             candidate.start()
             recorder = candidate
             outputPath = path
