@@ -39,6 +39,7 @@ class MonitorService : Service() {
     private var previousMode = AudioManager.MODE_NORMAL
     private var previousCommunicationDevice: AudioDeviceInfo? = null
     private var communicationDeviceChanged = false
+    private var microphoneRouteLabel = "Android has not confirmed the active microphone route yet"
     private var foregroundStarted = false
     private var finalizationRetryPosted = false
     private var pendingStopReason: String? = null
@@ -53,7 +54,7 @@ class MonitorService : Service() {
         override fun run() {
             if (capture != null) {
                 val seconds = ((SystemClock.elapsedRealtime() - startedAt) / 1000).coerceAtLeast(0)
-                reportStatus("Recording · ${seconds / 60}:${(seconds % 60).toString().padStart(2, '0')}", true)
+                reportStatus(recordingStatus(), true)
                 handler.postDelayed(this, 1000)
             }
         }
@@ -86,7 +87,7 @@ class MonitorService : Service() {
                 beginCapture(path)
             }
             ACTION_STOP -> stopAndSave()
-            ACTION_QUERY -> if (capture != null) reportStatus("Recording is active.", true) else {
+            ACTION_QUERY -> if (capture != null) reportStatus(recordingStatus(), true) else {
                 reportStatus("Ready. No recording is running.", false); stopSelf(startId)
             }
             ACTION_SET_MONITOR -> {
@@ -98,7 +99,7 @@ class MonitorService : Service() {
                 } else if (requested && playback == null) {
                     monitoring = false
                     monitorVolume = requestedVolume
-                    reportStatus("Live monitoring is unavailable on this device. Recording continues.", true)
+                    reportStatus("Recording from $microphoneRouteLabel · Live monitoring unavailable. Recording continues.", true)
                 } else {
                     monitoring = requested
                     monitorVolume = requestedVolume
@@ -110,10 +111,10 @@ class MonitorService : Service() {
                         false
                     }
                     if (volumeUpdated) {
-                        reportStatus(if (monitoring) "Live monitoring enabled." else "Live monitoring off. Recording continues.", true)
+                        reportStatus(recordingStatus(), true)
                     } else {
                         monitoring = false
-                        reportStatus("Live monitoring could not be updated. Recording continues.", true)
+                        reportStatus("Recording from $microphoneRouteLabel · Live monitoring could not be updated. Recording continues.", true)
                     }
                 }
             }
@@ -123,6 +124,7 @@ class MonitorService : Service() {
 
     private fun beginCapture(path: String) {
         val pending = File("$path.pending")
+        microphoneRouteLabel = "Android has not confirmed the active microphone route yet"
         var candidateRecorder: AudioRecord? = null
         var candidateTrack: AudioTrack? = null
         try {
@@ -256,8 +258,12 @@ class MonitorService : Service() {
                                         if (activeTrack != null) {
                                             try {
                                                 if (activeTrack.playState != AudioTrack.PLAYSTATE_PLAYING) activeTrack.play()
-                                                val written = activeTrack.write(buffer, 0, count, AudioTrack.WRITE_BLOCKING)
-                                                if (written < 0) throw IllegalStateException("Audio output failed ($written).")
+                                                var offset = 0
+                                                while (offset < count && monitoring && !stopping.get()) {
+                                                    val written = activeTrack.write(buffer, offset, count - offset, AudioTrack.WRITE_BLOCKING)
+                                                    if (written <= 0) throw IllegalStateException("Audio output failed ($written).")
+                                                    offset += written
+                                                }
                                             } catch (monitorError: Exception) {
                                                 Log.w(TAG, "Live monitoring stopped after an audio output error; recording continues", monitorError)
                                                 monitoring = false
@@ -325,7 +331,14 @@ class MonitorService : Service() {
                 if (name == null) "Android-selected microphone" else "${name} microphone"
             }
         }
+        microphoneRouteLabel = route
         reportStatus("Recording from ${route} · Live monitoring ${if (monitoring) "on" else "off"}", true)
+    }
+
+    private fun recordingStatus(): String {
+        val seconds = ((SystemClock.elapsedRealtime() - startedAt) / 1000).coerceAtLeast(0)
+        val elapsed = "${seconds / 60}:${(seconds % 60).toString().padStart(2, '0')}"
+        return "Recording · $elapsed · $microphoneRouteLabel · Live monitoring ${if (monitoring) "on" else "off"}"
     }
 
     private fun writeWavHeader(file: File, rate: Int, dataSize: Long) {
