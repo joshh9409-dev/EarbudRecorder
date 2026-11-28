@@ -45,6 +45,16 @@ class MonitorService : Service() {
                 startRecording(path)
             }
             ACTION_STOP -> stopAndSave()
+            ACTION_QUERY -> {
+                if (recorder != null) {
+                    val currentStatus = getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+                        .getString(KEY_STATUS, "Recording…") ?: "Recording…"
+                    reportStatus(currentStatus, true)
+                } else {
+                    reportStatus("Ready. No recording is running.", false)
+                    stopSelf(startId)
+                }
+            }
             else -> if (recorder == null) stopSelf(startId)
         }
         return START_NOT_STICKY
@@ -305,6 +315,7 @@ class MonitorService : Service() {
         const val ACTION_START = "com.example.babylisten.START_RECORDING"
         const val ACTION_STOP = "com.example.babylisten.STOP_RECORDING"
         const val ACTION_STATUS = "com.example.babylisten.RECORDING_STATUS"
+        const val ACTION_QUERY = "com.example.babylisten.QUERY_RECORDING_STATUS"
         const val EXTRA_OUTPUT = "output_path"
         const val EXTRA_STATUS = "status_message"
         const val EXTRA_IS_RECORDING = "is_recording"
