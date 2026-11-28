@@ -17,6 +17,9 @@ import android.os.Bundle
 import android.view.Gravity
 import android.view.View
 import android.widget.Button
+import android.widget.CheckBox
+import android.widget.RadioButton
+import android.widget.RadioGroup
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.SeekBar
@@ -89,6 +92,56 @@ class MainActivity : ComponentActivity() {
             text = "Ready. Connect your earbuds before recording."
             setPadding(0, dp(10), 0, dp(14))
         }
+        val settingsButton = makeButton("RECORDING SETTINGS  ▼", DARK_GOLD)
+        val settingsPanel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(10), dp(12), dp(12))
+            background = rounded(BG_CARD, GOLD, 1)
+        }
+        val qualityTitle = settingsLabel("RECORDING QUALITY")
+        val qualityGroup = RadioGroup(this).apply { orientation = RadioGroup.VERTICAL }
+        val qualityOptions = listOf(
+            RadioButton(this).apply { id = 0; text = "Standard · 16 kHz"; setTextColor(Color.WHITE) },
+            RadioButton(this).apply { id = 1; text = "High · 24 kHz"; setTextColor(Color.WHITE) },
+            RadioButton(this).apply { id = 2; text = "Maximum · 44.1 kHz"; setTextColor(Color.WHITE) }
+        )
+        qualityOptions.forEach { qualityGroup.addView(it) }
+        qualityGroup.check(preferences.getInt(KEY_QUALITY, 1).coerceIn(0, 2))
+        val noiseReduction = CheckBox(this).apply {
+            text = "Noise reduction (reduce steady background noise)"
+            setTextColor(Color.WHITE)
+            isChecked = preferences.getBoolean(KEY_NOISE_REDUCTION, true)
+        }
+        val autoLevel = CheckBox(this).apply {
+            text = "Automatic voice level (help quieter speech)"
+            setTextColor(Color.WHITE)
+            isChecked = preferences.getBoolean(KEY_AUTO_LEVEL, true)
+        }
+        val settingsNote = TextView(this).apply {
+            text = "These settings apply to the next recording. Processing support depends on your earbuds and phone."
+            textSize = 12f
+            setTextColor(Color.LTGRAY)
+        }
+        settingsPanel.addView(qualityTitle)
+        settingsPanel.addView(qualityGroup)
+        settingsPanel.addView(noiseReduction)
+        settingsPanel.addView(autoLevel)
+        settingsPanel.addView(settingsNote)
+        settingsPanel.visibility = View.GONE
+        settingsButton.setOnClickListener {
+            val show = settingsPanel.visibility != View.VISIBLE
+            settingsPanel.visibility = if (show) View.VISIBLE else View.GONE
+            settingsButton.text = if (show) "RECORDING SETTINGS  ▲" else "RECORDING SETTINGS  ▼"
+        }
+        qualityGroup.setOnCheckedChangeListener { _, checkedId ->
+            if (checkedId in 0..2) preferences.edit().putInt(KEY_QUALITY, checkedId).apply()
+        }
+        noiseReduction.setOnCheckedChangeListener { _, checked ->
+            preferences.edit().putBoolean(KEY_NOISE_REDUCTION, checked).apply()
+        }
+        autoLevel.setOnCheckedChangeListener { _, checked ->
+            preferences.edit().putBoolean(KEY_AUTO_LEVEL, checked).apply()
+        }
         val start = makeButton("START RECORDING", RED)
         val stop = makeButton("STOP AND SAVE", GOLD)
         val heading = TextView(this).apply {
@@ -111,6 +164,10 @@ class MainActivity : ComponentActivity() {
 
         layout.addView(brand)
         layout.addView(status)
+        layout.addView(settingsButton, matchWidth())
+        layout.addView(settingsPanel, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = dp(9) })
         layout.addView(start, matchWidth())
         layout.addView(stop, matchWidth())
         layout.addView(heading)
@@ -172,6 +229,9 @@ class MainActivity : ComponentActivity() {
         val intent = Intent(this, MonitorService::class.java)
             .setAction(MonitorService.ACTION_START)
             .putExtra(MonitorService.EXTRA_OUTPUT, file.absolutePath)
+            .putExtra(MonitorService.EXTRA_QUALITY, preferences.getInt(KEY_QUALITY, 1).coerceIn(0, 2))
+            .putExtra(MonitorService.EXTRA_NOISE_REDUCTION, preferences.getBoolean(KEY_NOISE_REDUCTION, true))
+            .putExtra(MonitorService.EXTRA_AUTO_LEVEL, preferences.getBoolean(KEY_AUTO_LEVEL, true))
         try {
             ContextCompat.startForegroundService(this, intent)
             status.text = "Starting recording…"
@@ -399,6 +459,14 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun settingsLabel(label: String) = TextView(this).apply {
+        text = label
+        textSize = 13f
+        setTextColor(GOLD)
+        typeface = Typeface.create("sans-serif-black", Typeface.BOLD)
+        setPadding(0, dp(4), 0, dp(7))
+    }
+
     private fun makeButton(label: String, fill: Int): Button = Button(this).apply {
         text = label
         isAllCaps = false
@@ -429,6 +497,9 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         private const val MAX_BOOST_MB = 3000
+        private const val KEY_QUALITY = "recording_quality"
+        private const val KEY_NOISE_REDUCTION = "noise_reduction"
+        private const val KEY_AUTO_LEVEL = "automatic_voice_level"
         private const val RED = 0xFFB51224.toInt()
         private const val GOLD = 0xFFD6AE45.toInt()
         private const val DARK_GOLD = 0xFFC49A32.toInt()
