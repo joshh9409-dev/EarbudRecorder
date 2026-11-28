@@ -4,7 +4,7 @@ BabyListen (currently labelled **BudListen** in the Android launcher) records au
 
 ## Features
 
-- Start recording and stop/save an AAC recording in an M4A file.
+- Start recording and stop/save a 16-bit PCM WAV recording.
 - Choose a standard, high, or maximum requested recording sample rate.
 - See the selected microphone route and a live elapsed recording time when Android reports it.
 - Browse saved recordings, view their lengths, play/pause, seek, adjust playback enhancement, and delete files.
