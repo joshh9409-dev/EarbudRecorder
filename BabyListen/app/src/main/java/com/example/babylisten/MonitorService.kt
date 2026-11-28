@@ -11,6 +11,8 @@ import android.content.Intent
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.media.MediaRecorder
+import android.media.audiofx.AutomaticGainControl
+import android.media.audiofx.NoiseSuppressor
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -28,6 +30,9 @@ class MonitorService : Service() {
     private var selectedBluetoothInput: AudioDeviceInfo? = null
     private var bluetoothInputSelectionNote: String? = null
     private var foregroundStarted = false
+    private var noiseSuppressor: NoiseSuppressor? = null
+    private var automaticGainControl: AutomaticGainControl? = null
+    private var processingNote = ""
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         createChannel()
@@ -46,7 +51,7 @@ class MonitorService : Service() {
                 startForeground(NOTIFICATION_ID, notification("Preparing recording…"))
                 foregroundStarted = true
                 reportStatus("Preparing recording…", false)
-                startRecording(path)
+                startRecording(path, intent)
             }
             ACTION_STOP -> stopAndSave()
             ACTION_QUERY -> {
@@ -64,7 +69,7 @@ class MonitorService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun startRecording(path: String) {
+    private fun startRecording(path: String, intent: Intent) {
         var candidate: MediaRecorder? = null
         try {
             File(path).parentFile?.mkdirs()
@@ -76,9 +81,23 @@ class MonitorService : Service() {
             candidate.setAudioSource(MediaRecorder.AudioSource.MIC)
             candidate.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
             candidate.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-            candidate.setAudioEncodingBitRate(128000)
-            candidate.setAudioSamplingRate(44100)
+            val quality = intent.getIntExtra(EXTRA_QUALITY, 1).coerceIn(0, 2)
+            val sampleRate = when (quality) {
+                0 -> 16000
+                1 -> 24000
+                else -> 44100
+            }
+            val bitRate = when (quality) {
+                0 -> 64000
+                1 -> 96000
+                else -> 128000
+            }
+            candidate.setAudioEncodingBitRate(bitRate)
+            candidate.setAudioSamplingRate(sampleRate)
             candidate.setOutputFile(path)
+            val reduceNoise = intent.getBooleanExtra(EXTRA_NOISE_REDUCTION, true)
+            val autoLevel = intent.getBooleanExtra(EXTRA_AUTO_LEVEL, true)
+            processingNote = configureVoiceProcessing(candidate.audioSessionId, reduceNoise, autoLevel)
 
             if (preferredBluetoothInput != null) {
                 if (!candidate.setPreferredDevice(preferredBluetoothInput)) {
@@ -117,6 +136,7 @@ class MonitorService : Service() {
             recorder = null
             outputPath = null
             File(path).delete()
+            releaseAudioEffects()
             releaseBluetoothRouting()
             reportStatus("Recording failed: ${error.message ?: "unknown error"}", false)
             stopForegroundIfNeeded()
@@ -184,7 +204,7 @@ class MonitorService : Service() {
     }
 
     private fun updateRouteStatus(device: AudioDeviceInfo?) {
-        val message = when {
+        val routeMessage = when {
             device != null && isBluetoothAudioDevice(device) -> {
                 val name = device.productName?.toString()?.takeIf { it.isNotBlank() }
                 when {
@@ -201,7 +221,43 @@ class MonitorService : Service() {
                 "Recording from the phone microphone. The Bluetooth microphone is not active."
             else -> "Recording from the microphone selected by Android."
         }
+        val message = if (processingNote.isBlank()) routeMessage else "$routeMessage $processingNote"
         reportStatus(message, true)
+    }
+
+    private fun configureVoiceProcessing(sessionId: Int, reduceNoise: Boolean, autoLevel: Boolean): String {
+        val notes = mutableListOf<String>()
+        if (reduceNoise) {
+            try {
+                if (NoiseSuppressor.isAvailable()) {
+                    noiseSuppressor = NoiseSuppressor.create(sessionId)?.apply { enabled = true }
+                    if (noiseSuppressor == null) notes.add("Noise reduction is unavailable for this microphone.")
+                } else notes.add("This device does not support noise reduction.")
+            } catch (error: Exception) {
+                Log.w(TAG, "Could not enable noise suppression", error)
+                notes.add("Noise reduction could not be enabled.")
+            }
+        }
+        if (autoLevel) {
+            try {
+                if (AutomaticGainControl.isAvailable()) {
+                    automaticGainControl = AutomaticGainControl.create(sessionId)?.apply { enabled = true }
+                    if (automaticGainControl == null) notes.add("Automatic voice level is unavailable.")
+                } else notes.add("This device does not support automatic voice level.")
+            } catch (error: Exception) {
+                Log.w(TAG, "Could not enable automatic gain control", error)
+                notes.add("Automatic voice level could not be enabled.")
+            }
+        }
+        return notes.joinToString(" ")
+    }
+
+    private fun releaseAudioEffects() {
+        try { noiseSuppressor?.release() } catch (_: Exception) {}
+        try { automaticGainControl?.release() } catch (_: Exception) {}
+        noiseSuppressor = null
+        automaticGainControl = null
+        processingNote = ""
     }
 
     private fun stopAndSave(reason: String? = null) {
@@ -236,6 +292,7 @@ class MonitorService : Service() {
             } catch (error: Exception) {
                 Log.w(TAG, "Could not release recorder", error)
             }
+            releaseAudioEffects()
             releaseBluetoothRouting()
         }
 
@@ -353,6 +410,7 @@ class MonitorService : Service() {
         } else {
             releaseBluetoothRouting()
         }
+        releaseAudioEffects()
         foregroundStarted = false
         super.onDestroy()
     }
@@ -365,6 +423,9 @@ class MonitorService : Service() {
         const val ACTION_STATUS = "com.example.babylisten.RECORDING_STATUS"
         const val ACTION_QUERY = "com.example.babylisten.QUERY_RECORDING_STATUS"
         const val EXTRA_OUTPUT = "output_path"
+        const val EXTRA_QUALITY = "recording_quality"
+        const val EXTRA_NOISE_REDUCTION = "noise_reduction"
+        const val EXTRA_AUTO_LEVEL = "automatic_voice_level"
         const val EXTRA_STATUS = "status_message"
         const val EXTRA_IS_RECORDING = "is_recording"
         const val PREFERENCES = "babylisten_state"
