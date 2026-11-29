@@ -361,6 +361,12 @@ class MonitorService : Service() {
             reportMicrophoneRoute(recorder.routedDevice)
         } catch (e: Exception) {
             Log.e(TAG, "Could not start audio capture", e)
+            if (capture === candidateRecorder && pendingPath == pending.absolutePath) {
+                // The capture worker may already be writing. Stop through the normal
+                // finalisation path so an initialisation error cannot delete its audio.
+                stopAndSave("Recording stopped during startup: ${e.message ?: "audio initialisation error"}.")
+                return
+            }
             try { if (candidateTrack !== playback) candidateTrack?.release() } catch (_: Exception) {}
             try { if (candidateRecorder !== capture) candidateRecorder?.release() } catch (_: Exception) {}
             pending.delete()
