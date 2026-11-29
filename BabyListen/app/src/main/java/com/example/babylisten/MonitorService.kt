@@ -566,8 +566,15 @@ class MonitorService : Service() {
                 pending.delete()
             }
         } else {
-            // Never expose a file whose WAV header or data length was not finalised correctly.
-            pending?.delete()
+            // MainActivity can rebuild WAV size fields from a structurally valid pending
+            // header. Keep any non-empty capture so a recoverable finalisation error
+            // does not immediately destroy audio data.
+            val hasAudioPayload = pending?.isFile == true && pending.length() > 44L
+            if (hasAudioPayload) {
+                Log.e(TAG, "WAV finalisation validation failed; retaining audio for recovery: $pending")
+            } else {
+                pending?.delete()
+            }
         }
         pendingPath = null
         finalPath = null
