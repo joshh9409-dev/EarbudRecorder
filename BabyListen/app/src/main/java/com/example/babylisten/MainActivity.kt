@@ -411,7 +411,7 @@ class MainActivity : ComponentActivity() {
                         ascii(12, 4) == "fmt " && ascii(36, 4) == "data" &&
                         unsignedInt(16) == 16L && unsignedShort(20) == 1 &&
                         unsignedShort(22) == 1 && unsignedShort(34) == 16 &&
-                        sampleRate in listOf(16000L, 24000L, 44100L)
+                        sampleRate in listOf(8000L, 16000L, 24000L, 44100L)
                     if (!supportedHeader) return@use false
 
                     val maxDataBytes = 0xFFFF_FFFFL - 36L
