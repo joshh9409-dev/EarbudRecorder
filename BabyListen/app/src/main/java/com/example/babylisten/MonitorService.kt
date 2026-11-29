@@ -587,11 +587,32 @@ class MonitorService : Service() {
         stopSelf()
     }
     private fun releaseAudio() {
-        try { playback?.pause(); playback?.flush(); playback?.release() } catch (_:Exception) {}
-        try { noiseSuppressor?.release() } catch (_:Exception) {}
-        try { automaticGain?.release() } catch (_:Exception) {}
-        try { capture?.release() } catch (_:Exception) {}
-        playback=null; capture=null; worker=null; noiseSuppressor=null; automaticGain=null
+        // Attempt every release independently: a failed pause or flush must not
+        // prevent AudioTrack.release() from returning the output resource.
+        val activePlayback = playback
+        playback = null
+        try { activePlayback?.pause() } catch (error: Exception) {
+            Log.w(TAG, "Could not pause live monitoring during cleanup", error)
+        }
+        try { activePlayback?.flush() } catch (error: Exception) {
+            Log.w(TAG, "Could not flush live monitoring during cleanup", error)
+        }
+        try { activePlayback?.release() } catch (error: Exception) {
+            Log.w(TAG, "Could not release live monitoring audio", error)
+        }
+        try { noiseSuppressor?.release() } catch (error: Exception) {
+            Log.w(TAG, "Could not release noise suppression", error)
+        }
+        try { automaticGain?.release() } catch (error: Exception) {
+            Log.w(TAG, "Could not release automatic gain control", error)
+        }
+        try { capture?.release() } catch (error: Exception) {
+            Log.w(TAG, "Could not release microphone capture", error)
+        }
+        capture = null
+        worker = null
+        noiseSuppressor = null
+        automaticGain = null
     }
     private fun restoreRouting() {
         val manager = audioManager
