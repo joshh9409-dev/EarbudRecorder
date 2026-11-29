@@ -170,7 +170,7 @@ class MonitorService : Service() {
                         this,
                         receiver,
                         IntentFilter(AudioManager.ACTION_SCO_AUDIO_STATE_UPDATED),
-                        ContextCompat.RECEIVER_NOT_EXPORTED
+                        ContextCompat.RECEIVER_EXPORTED
                     )
                     legacyScoReceiver = receiver
                 } catch (receiverError: Exception) {
