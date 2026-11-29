@@ -137,9 +137,15 @@ class MonitorService : Service() {
         microphoneRouteLabel = "Android has not confirmed the active microphone route yet"
         var candidateRecorder: AudioRecord? = null
         var candidateTrack: AudioTrack? = null
+        var pendingOwnedByAttempt = false
         try {
             File(path).parentFile?.mkdirs()
-            if (pending.exists()) pending.delete()
+            // Never overwrite an interrupted recording that happens to share this path.
+            // createNewFile() makes the ownership check atomic.
+            if (!pending.createNewFile()) {
+                throw IllegalStateException("An unfinished recording already uses this filename; it was preserved.")
+            }
+            pendingOwnedByAttempt = true
             val manager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
             audioManager = manager
             previousMode = manager.mode
@@ -395,7 +401,7 @@ class MonitorService : Service() {
             }
             try { if (candidateTrack !== playback) candidateTrack?.release() } catch (_: Exception) {}
             try { if (candidateRecorder !== capture) candidateRecorder?.release() } catch (_: Exception) {}
-            pending.delete()
+            if (pendingOwnedByAttempt) pending.delete()
             releaseAudio()
             restoreRouting()
             reportStatus("Recording failed: ${e.message ?: "unknown error"}", false)
