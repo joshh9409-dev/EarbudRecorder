@@ -443,9 +443,14 @@ class MainActivity : ComponentActivity() {
                     true
                 }
                 if (!validWav) {
-                    // Preserve non-empty audio whose header cannot currently be repaired.
-                    // A later app version or manual recovery may still be able to salvage it.
-                    retainedCount++
+                    if (pending.length() > 44L) {
+                        // Preserve non-empty audio whose header cannot currently be repaired.
+                        // A later app version or manual recovery may still be able to salvage it.
+                        retainedCount++
+                    } else {
+                        // No audio payload exists, so this is only an empty interrupted file.
+                        pending.delete()
+                    }
                     return@forEach
                 }
 
@@ -456,7 +461,7 @@ class MainActivity : ComponentActivity() {
                     destination = File(directory, originalName.removeSuffix(".wav") + "_recovered_" + suffix + ".wav")
                     suffix++
                 }
-                if (pending.renameTo(destination)) recoveredCount++
+                if (pending.renameTo(destination)) recoveredCount++ else retainedCount++
             } catch (_: Exception) {
                 // Keep an unreadable pending file for another recovery attempt.
                 retainedCount++
