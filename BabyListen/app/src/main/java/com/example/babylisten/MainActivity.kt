@@ -56,6 +56,7 @@ class MainActivity : ComponentActivity() {
     }
     private var receiverRegistered = false
     private var recordingActive = false
+    private var lastRecoveryNotice: String? = null
     private lateinit var preferences: SharedPreferences
     private var liveMonitorToggle: CheckBox? = null
     private var liveVolume: SeekBar? = null
@@ -389,6 +390,7 @@ class MainActivity : ComponentActivity() {
             ?.filter { it.isFile && it.name.endsWith(".wav.pending", ignoreCase = true) }
             .orEmpty()
         var recoveredCount = 0
+        var retainedCount = 0
 
         pendingFiles.forEach { pending ->
             try {
@@ -441,7 +443,9 @@ class MainActivity : ComponentActivity() {
                     true
                 }
                 if (!validWav) {
-                    pending.delete()
+                    // Preserve non-empty audio whose header cannot currently be repaired.
+                    // A later app version or manual recovery may still be able to salvage it.
+                    retainedCount++
                     return@forEach
                 }
 
@@ -455,12 +459,23 @@ class MainActivity : ComponentActivity() {
                 if (pending.renameTo(destination)) recoveredCount++
             } catch (_: Exception) {
                 // Keep an unreadable pending file for another recovery attempt.
+                retainedCount++
             }
         }
 
-        if (recoveredCount > 0) {
-            Toast.makeText(this, "Recovered " + recoveredCount + " interrupted recording(s).", Toast.LENGTH_LONG).show()
+        val notice = when {
+            recoveredCount > 0 && retainedCount > 0 ->
+                "Recovered $recoveredCount recording(s). $retainedCount pending recording(s) were kept but need manual recovery."
+            recoveredCount > 0 ->
+                "Recovered $recoveredCount interrupted recording(s)."
+            retainedCount > 0 ->
+                "$retainedCount pending recording(s) could not be recovered automatically and were kept in app storage."
+            else -> null
         }
+        if (notice != null && notice != lastRecoveryNotice) {
+            Toast.makeText(this, notice, Toast.LENGTH_LONG).show()
+        }
+        lastRecoveryNotice = notice
     }
 
     private fun writeLittleEndianInt(file: RandomAccessFile, value: Int) {
