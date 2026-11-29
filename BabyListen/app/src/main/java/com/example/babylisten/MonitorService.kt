@@ -488,7 +488,7 @@ class MonitorService : Service() {
                     ascii(12, 4) == "fmt " && ascii(36, 4) == "data" &&
                     unsignedInt(4) == 36L + dataBytes &&
                     unsignedInt(16) == 16L && unsignedShort(20) == 1 &&
-                    unsignedShort(22) == 1 && sampleRate in listOf(16000L, 24000L, 44100L) &&
+                    unsignedShort(22) == 1 && sampleRate in listOf(8000L, 16000L, 24000L, 44100L) &&
                     unsignedInt(28) == sampleRate * 2L && unsignedShort(32) == 2 &&
                     unsignedShort(34) == 16 && dataBytes > 0L &&
                     dataBytes == actualDataBytes && dataBytes % 2L == 0L
