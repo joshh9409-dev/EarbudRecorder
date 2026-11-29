@@ -176,12 +176,16 @@ class MonitorService : Service() {
                 } catch (receiverError: Exception) {
                     Log.w(TAG, "Could not observe legacy Bluetooth SCO state", receiverError)
                 }
-                try {
-                    manager.startBluetoothSco()
-                    legacyScoRequested = true
-                    manager.isBluetoothScoOn = true
-                } catch (scoError: Exception) {
-                    Log.w(TAG, "Could not start legacy Bluetooth SCO; Android may use the phone microphone", scoError)
+                // Do not take ownership of an SCO route another app already requested.
+                // Otherwise cleanup below could disconnect that app when BabyListen stops.
+                if (!manager.isBluetoothScoOn) {
+                    try {
+                        manager.startBluetoothSco()
+                        legacyScoRequested = true
+                        manager.isBluetoothScoOn = true
+                    } catch (scoError: Exception) {
+                        Log.w(TAG, "Could not start legacy Bluetooth SCO; Android may use the phone microphone", scoError)
+                    }
                 }
             }
             if (Build.VERSION.SDK_INT >= 31 &&
