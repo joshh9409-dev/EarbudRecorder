@@ -536,23 +536,28 @@ class MonitorService : Service() {
         val finalReason = pendingStopReason ?: reason
         releaseAudio()
         var saved: File? = null
-        if (pending != null && destination != null && pending.exists() && isFinalizedWav(pending)) {
-            // Avoid overwriting an older recording if timestamp-based names collide.
-            var target = destination
-            var suffix = 1
-            while (target.exists()) {
-                target = File(
-                    destination.parentFile,
-                    destination.nameWithoutExtension + "_$suffix." + destination.extension
-                )
-                suffix++
-            }
-            if (pending.renameTo(target)) {
-                saved = target
+        if (pending != null && pending.exists() && isFinalizedWav(pending)) {
+            val baseDestination = destination
+            if (baseDestination != null) {
+                // Avoid overwriting an older recording if timestamp-based names collide.
+                var target: File = baseDestination
+                var suffix = 1
+                while (target.exists()) {
+                    target = File(
+                        baseDestination.parentFile,
+                        baseDestination.nameWithoutExtension + "_$suffix." + baseDestination.extension
+                    )
+                    suffix++
+                }
+                if (pending.renameTo(target)) {
+                    saved = target
+                } else {
+                    // Keep the completed .wav.pending file. MainActivity's recovery pass can
+                    // retry the rename instead of destroying an otherwise valid recording.
+                    Log.e(TAG, "Could not move the completed recording into the saved list; retaining it for recovery: $pending")
+                }
             } else {
-                // Keep the completed .wav.pending file. MainActivity's recovery pass can
-                // retry the rename instead of destroying an otherwise valid recording.
-                Log.e(TAG, "Could not move the completed recording into the saved list; retaining it for recovery: $pending")
+                pending.delete()
             }
         } else {
             // Never expose a file whose WAV header or data length was not finalised correctly.
