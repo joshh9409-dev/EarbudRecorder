@@ -289,6 +289,8 @@ class MonitorService : Service() {
             writeWavHeader(pending, sampleRate, 0)
             worker = Thread {
                 var dataBytes = 0L
+                var wavSizeLimitReached = false
+                var captureLoopFailed = false
                 val buffer = ShortArray((bufferSize / 2).coerceAtLeast(512))
                 try {
                     RandomAccessFile(pending, "rw").use { file ->
@@ -297,9 +299,17 @@ class MonitorService : Service() {
                             while (!stopping.get()) {
                                 val count = recorder.read(buffer, 0, buffer.size, AudioRecord.READ_BLOCKING)
                                 if (count > 0) {
-                                    val bytes = ByteArray(count * 2)
+                                    // Classic RIFF/WAV stores chunk sizes in unsigned 32-bit fields.
+                                    // Stop cleanly before a long recording can overflow those fields.
+                                    val remainingBytes = (MAX_WAV_DATA_BYTES - dataBytes).coerceAtLeast(0L)
+                                    val samplesToWrite = minOf(count.toLong(), remainingBytes / 2L).toInt()
+                                    if (samplesToWrite == 0) {
+                                        wavSizeLimitReached = true
+                                        break
+                                    }
+                                    val bytes = ByteArray(samplesToWrite * 2)
                                     var sum = 0.0
-                                    for (i in 0 until count) {
+                                    for (i in 0 until samplesToWrite) {
                                         val v = buffer[i].toInt()
                                         sum += v.toDouble() * v
                                         bytes[i*2] = (v and 0xff).toByte()
@@ -313,8 +323,8 @@ class MonitorService : Service() {
                                             try {
                                                 if (activeTrack.playState != AudioTrack.PLAYSTATE_PLAYING) activeTrack.play()
                                                 var offset = 0
-                                                while (offset < count && monitoring && !stopping.get()) {
-                                                    val written = activeTrack.write(buffer, offset, count - offset, AudioTrack.WRITE_BLOCKING)
+                                                while (offset < samplesToWrite && monitoring && !stopping.get()) {
+                                                    val written = activeTrack.write(buffer, offset, samplesToWrite - offset, AudioTrack.WRITE_BLOCKING)
                                                     if (written <= 0) throw IllegalStateException("Audio output failed ($written).")
                                                     offset += written
                                                 }
@@ -333,9 +343,13 @@ class MonitorService : Service() {
                                             }
                                         }
                                     }
-                                    val rms = sqrt(sum / count).coerceAtLeast(1.0)
+                                    val rms = sqrt(sum / samplesToWrite).coerceAtLeast(1.0)
                                     val db = (20 * log10(rms / 32768.0)).toInt().coerceIn(-90, 0)
                                     sendBroadcast(Intent(ACTION_LEVEL).setPackage(packageName).putExtra(EXTRA_DB, db))
+                                    if (samplesToWrite < count || dataBytes >= MAX_WAV_DATA_BYTES) {
+                                        wavSizeLimitReached = true
+                                        break
+                                    }
                                 } else if (count < 0) throw IllegalStateException("Microphone read failed ($count).")
                             }
                         } finally {
@@ -344,12 +358,20 @@ class MonitorService : Service() {
                         }
                     }
                 } catch (e: Exception) {
+                    captureLoopFailed = true
                     Log.e(TAG, "Audio capture loop failed", e)
                     if (!stopping.get()) {
                         handler.post {
                             if (!stopping.get() && capture === recorder) {
                                 stopAndSave("Recording stopped: ${e.message ?: "audio capture error"}.")
                             }
+                        }
+                    }
+                }
+                if (wavSizeLimitReached && !captureLoopFailed) {
+                    handler.post {
+                        if (capture === recorder && !stopping.get()) {
+                            stopAndSave("WAV size limit reached; recording stopped at the maximum supported size.")
                         }
                     }
                 }
@@ -695,6 +717,8 @@ class MonitorService : Service() {
         const val PREFERENCES="babylisten_state"
         const val KEY_STATUS="status"
         const val KEY_RECORDING="recording"
+        // Maximum even-sized PCM payload that keeps both RIFF size fields within uint32.
+        private const val MAX_WAV_DATA_BYTES = 4_294_967_258L
         private const val TAG="BudListen"
         private const val CHANNEL_ID="budlisten_recording"
         private const val NOTIFICATION_ID=7
